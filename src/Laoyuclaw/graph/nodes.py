@@ -1,13 +1,16 @@
-"""The four workflow nodes plus the verifier routing function.
+"""The workflow nodes plus the verifier routing function (stage-3 supervisor).
 
-planner_node  -> produces/revises the plan (via TodoWriteTool structured output)
-actor_node    -> executes the plan with the full toolset (ReAct sub-loop)
+planner_node  -> SUPERVISOR: publishes/revises the plan (TodoWriteTool) and
+                 delegates to specialist sub-agents via CallSearchAgentTool /
+                 CallCodeAgentTool, in a ReAct loop.
 verifier_node -> judges the result (read-only inspection) AND runs the objective
-                 verification_commands; passed = LLM verdict AND all commands ok
-final_node    -> formats the outcome into final_answer
+                 verification_commands; passed = LLM verdict AND all commands ok.
+final_node    -> formats the outcome into final_answer.
 
 Nodes emit per-step events through ``get_stream_writer()`` so the caller's
-``graph.stream(stream_mode=["updates","custom"])`` can render live progress.
+``graph.stream(stream_mode=["updates","custom"])`` can render live progress. The
+specialist sub-agents (``agents/``) stream their own events through the same
+writer, tagged with node="searchAgent"/"codeAgent".
 """
 
 from __future__ import annotations
@@ -18,35 +21,34 @@ import subprocess
 from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.tools import StructuredTool
 from langgraph.config import get_stream_writer
+from pydantic import BaseModel, Field
 
+from ..agents.code_agent import run_code_agent
+from ..agents.search_agent import run_search_agent
 from ..core.agent import react_steps
 from ..core.state import RuntimeState
-from ..prompts.stage2 import (
-    ACTOR_PROMPT,
-    ACTOR_TEMPLATE,
+from ..prompts.stage3 import (
     FINAL_PROMPT,
-    PLAN_TEMPLATE,
     PLANNER_PROMPT,
-    REVISE_TEMPLATE,
+    SUPERVISE_REVISE_TEMPLATE,
+    SUPERVISE_TEMPLATE,
     VERIFIER_PROMPT,
     VERIFIER_TEMPLATE,
 )
 from ..providers.deepseek_provider import DEFAULT_MODEL, create_model
-from ..tools.registry import build_read_only_tools, build_tools
-from ..tools.todo_tools import (
-    TODO_STATUSES,
-    build_todo_update_tool,
-    build_todo_write_tool,
-)
+from ..tools.registry import build_read_only_tools
+from ..tools.todo_tools import TODO_STATUSES, build_todo_write_tool
 from .state import (
+    AgentHandoff,
     LaoyuGraphState,
     TodoItem,
     VerificationCheck,
     VerificationResult,
 )
 
-ACTOR_MAX_LOOPS = 10
+SUPERVISOR_MAX_LOOPS = 8
 VERIFIER_MAX_LOOPS = 6
 VERIFY_CMD_TIMEOUT = 60
 _CLIP = 4000
@@ -86,8 +88,17 @@ def _todos_text(todos: list[TodoItem]) -> str:
     lines = []
     for t in todos:
         note = f" — {t['note']}" if t.get("note") else ""
-        lines.append(f"[{t.get('status', 'pending')}] {t.get('id', '?')}: {t.get('content', '')}{note}")
+        lines.append(
+            f"[{t.get('status', 'pending')}] {t.get('id', '?')}: "
+            f"{t.get('content', '')}{note}"
+        )
     return "\n".join(lines)
+
+
+def _sources_text(sources: list[dict]) -> str:
+    if not sources:
+        return "(none)"
+    return "\n".join(f"- {s.get('title', '')}: {s.get('url', '')}" for s in sources)
 
 
 def _results_text(results: list[VerificationResult]) -> str:
@@ -110,7 +121,6 @@ def _parse_json(text: str) -> dict:
         return json.loads(candidate)
     except json.JSONDecodeError:
         pass
-    # Fall back to the outermost {...} span.
     start, end = candidate.find("{"), candidate.rfind("}")
     if 0 <= start < end:
         try:
@@ -155,122 +165,200 @@ def _normalize_checks(raw: list) -> list[VerificationCheck]:
 
 
 # --------------------------------------------------------------------------- #
-# planner
+# supervisor (planner)
 # --------------------------------------------------------------------------- #
-def _extract_plan(response: Any) -> dict:
-    """Read the plan from a TodoWriteTool call, or fall back to JSON content."""
-    for call in getattr(response, "tool_calls", None) or []:
-        if call.get("name") == "TodoWriteTool":
-            return call.get("args", {}) or {}
-    return _parse_json(response.content or "")
+class CallAgentArgs(BaseModel):
+    """Argument schema for the CallSearchAgentTool / CallCodeAgentTool."""
+
+    instruction: str = Field(
+        description="A clear, self-contained instruction for the specialist agent."
+    )
+
+
+def _supervisor_delegation_tools(
+    state: LaoyuGraphState, writer: Callable[[dict], Any], work: dict
+) -> list[StructuredTool]:
+    """Build the two delegation tools, closed over the shared ``work`` accumulator.
+
+    ``work`` is mutated in place so a later CallCodeAgentTool sees the todos the
+    supervisor just published via TodoWriteTool, and so the node can return the
+    accumulated research/todos/handoffs after the ReAct loop ends.
+    """
+
+    def _call_search(instruction: str) -> str:
+        writer(
+            {
+                "type": "handoff",
+                "node": "planner",
+                "from_agent": "planner",
+                "to_agent": "searchAgent",
+                "instruction": instruction,
+            }
+        )
+        sub_state = {
+            **state,
+            "research_notes": work["research_notes"],
+            "sources": work["sources"],
+            "todos": work["todos"],
+        }
+        result = run_search_agent(sub_state, instruction, writer=writer)
+        summary = result.get("summary", "")
+        note = f"### Research: {instruction}\n{summary}".strip()
+        work["research_notes"] = (
+            (work["research_notes"] + "\n\n" + note).strip()
+            if work["research_notes"]
+            else note
+        )
+        for src in result.get("sources", []):
+            if src not in work["sources"]:
+                work["sources"].append(src)
+        work["handoffs"].append(
+            AgentHandoff(
+                from_agent="planner",
+                to_agent="searchAgent",
+                instruction=instruction,
+                result=summary[:500],
+            )
+        )
+        srcs = _sources_text(result.get("sources", []))
+        return (summary + (f"\n\nSources:\n{srcs}" if result.get("sources") else "")) or "(no findings)"
+
+    def _call_code(instruction: str) -> str:
+        writer(
+            {
+                "type": "handoff",
+                "node": "planner",
+                "from_agent": "planner",
+                "to_agent": "codeAgent",
+                "instruction": instruction,
+            }
+        )
+        sub_state = {
+            **state,
+            "todos": work["todos"],
+            "plan_summary": work["plan_summary"],
+            "acceptance_criteria": work["acceptance_criteria"],
+            "verification_commands": work["verification_commands"],
+            "research_notes": work["research_notes"],
+            "sources": work["sources"],
+        }
+        result = run_code_agent(sub_state, instruction, writer=writer)
+        work["todos"] = result.get("todos", work["todos"])
+        work["code_agent_summary"] = result.get("summary", "")
+        work["handoffs"].append(
+            AgentHandoff(
+                from_agent="planner",
+                to_agent="codeAgent",
+                instruction=instruction,
+                result=result.get("summary", "")[:500],
+            )
+        )
+        return result.get("summary", "") or "(code agent produced no summary)"
+
+    search_tool = StructuredTool.from_function(
+        func=_call_search,
+        name="CallSearchAgentTool",
+        description="Delegate web/document research to searchAgent (pass a focused instruction).",
+        args_schema=CallAgentArgs,
+    )
+    code_tool = StructuredTool.from_function(
+        func=_call_code,
+        name="CallCodeAgentTool",
+        description="Delegate file/code implementation to codeAgent (pass a concrete instruction).",
+        args_schema=CallAgentArgs,
+    )
+    return [search_tool, code_tool]
 
 
 def planner_node(state: LaoyuGraphState) -> dict:
     writer = _writer()
     task = state["task"]
-    todos = state.get("todos") or []
     last_error = state.get("last_error", "")
-    revising = bool(todos) and bool(last_error)
+    revising = bool(state.get("todos")) and bool(last_error)
 
-    model = _model(state).bind_tools([build_todo_write_tool()])
-
-    if revising:
-        human = REVISE_TEMPLATE.format(
-            task=task,
-            plan_summary=state.get("plan_summary", ""),
-            todos=_todos_text(todos),
-            last_error=last_error,
-            results=_results_text(state.get("verification_results", [])),
-        )
-    else:
-        human = PLAN_TEMPLATE.format(task=task)
-
-    response = model.invoke(
-        [SystemMessage(content=PLANNER_PROMPT), HumanMessage(content=human)]
-    )
-    plan = _extract_plan(response)
-
-    update = {
-        "plan_summary": str(plan.get("plan_summary", "")),
-        "todos": _normalize_todos(plan.get("todos", [])),
-        "acceptance_criteria": [str(x) for x in plan.get("acceptance_criteria", [])],
-        "verification_commands": [str(x) for x in plan.get("verification_commands", [])],
-        "last_error": "",  # consumed: clear so a fresh actor attempt starts clean
+    # Shared accumulator mutated by TodoWriteTool interception + delegation tools.
+    work: dict[str, Any] = {
+        "plan_summary": state.get("plan_summary", "") or "",
+        "todos": list(state.get("todos", []) or []),
+        "acceptance_criteria": list(state.get("acceptance_criteria", []) or []),
+        "verification_commands": list(state.get("verification_commands", []) or []),
+        "research_notes": state.get("research_notes", "") or "",
+        "sources": list(state.get("sources", []) or []),
+        "handoffs": list(state.get("agent_handoffs", []) or []),
+        "code_agent_summary": state.get("code_agent_summary", "") or "",
     }
-    writer(
-        {
-            "type": "plan",
-            "node": "planner",
-            "revised": revising,
-            "plan_summary": update["plan_summary"],
-            "todos": update["todos"],
-            "acceptance_criteria": update["acceptance_criteria"],
-            "verification_commands": update["verification_commands"],
-        }
-    )
-    return update
 
-
-# --------------------------------------------------------------------------- #
-# actor
-# --------------------------------------------------------------------------- #
-def _merge_todo_updates(todos: list[TodoItem], updates: list[dict]) -> list[TodoItem]:
-    by_id = {t["id"]: dict(t) for t in todos}
-    for upd in updates:
-        tid = upd.get("id")
-        if tid in by_id:
-            status = upd.get("status", by_id[tid]["status"])
-            if status in TODO_STATUSES:
-                by_id[tid]["status"] = status
-            if upd.get("note"):
-                by_id[tid]["note"] = upd["note"]
-    return [by_id[t["id"]] for t in todos]
-
-
-def actor_node(state: LaoyuGraphState) -> dict:
-    writer = _writer()
-    runtime: RuntimeState = state["runtime"]
-
-    updates_sink: list[dict] = []
-    tools = build_tools(runtime) + [build_todo_update_tool(updates_sink)]
+    tools = [build_todo_write_tool(), *_supervisor_delegation_tools(state, writer, work)]
     tool_map = {t.name: t for t in tools}
     agent = _model(state).bind_tools(tools)
 
-    human = ACTOR_TEMPLATE.format(
-        task=state["task"],
-        plan_summary=state.get("plan_summary", ""),
-        todos=_todos_text(state.get("todos", [])),
-        acceptance=_bullets(state.get("acceptance_criteria", [])),
-        commands=_bullets(state.get("verification_commands", [])),
-    )
-    messages = [SystemMessage(content=ACTOR_PROMPT), HumanMessage(content=human)]
+    if revising:
+        human = SUPERVISE_REVISE_TEMPLATE.format(
+            task=task,
+            plan_summary=work["plan_summary"],
+            todos=_todos_text(work["todos"]),
+            last_error=last_error,
+            research_notes=_clip(work["research_notes"]) or "(none)",
+        )
+    else:
+        human = SUPERVISE_TEMPLATE.format(task=task)
+    messages = [SystemMessage(content=PLANNER_PROMPT), HumanMessage(content=human)]
 
     last_ai = ""
-    for event in react_steps(agent, tool_map, messages, max_loops=ACTOR_MAX_LOOPS):
+    for event in react_steps(agent, tool_map, messages, max_loops=SUPERVISOR_MAX_LOOPS):
         if event["type"] == "ai_message":
             last_ai = event["content"] or last_ai
-        writer({**event, "node": "actor"})
+        elif event["type"] == "tool_call" and event["name"] == "TodoWriteTool":
+            # TodoWriteTool is a structured-output vehicle: read the plan off the
+            # call args (raw dicts) rather than executing it for a value.
+            plan = event.get("args", {}) or {}
+            work["plan_summary"] = str(plan.get("plan_summary", work["plan_summary"]))
+            new_todos = _normalize_todos(plan.get("todos", []))
+            if new_todos:
+                work["todos"] = new_todos
+            new_ac = [str(x) for x in plan.get("acceptance_criteria", [])]
+            if new_ac:
+                work["acceptance_criteria"] = new_ac
+            new_vc = [str(x) for x in plan.get("verification_commands", [])]
+            if new_vc:
+                work["verification_commands"] = new_vc
+            writer(
+                {
+                    "type": "plan",
+                    "node": "planner",
+                    "revised": revising,
+                    "plan_summary": work["plan_summary"],
+                    "todos": work["todos"],
+                    "acceptance_criteria": work["acceptance_criteria"],
+                    "verification_commands": work["verification_commands"],
+                }
+            )
+        writer({**event, "node": "planner"})
 
-    merged = _merge_todo_updates(state.get("todos", []), updates_sink)
-    writer({"type": "actor_summary", "node": "actor", "content": last_ai})
+    writer({"type": "supervisor_summary", "node": "planner", "content": last_ai})
     return {
-        # A lightweight record only (no tool/reasoning payload) — safe to keep
-        # across attempts without tripping DeepSeek's reasoning_content rule.
-        "messages": [AIMessage(content=f"[actor] {last_ai}")],
-        "last_actor_summary": last_ai,
-        "todos": merged,
+        "plan_summary": work["plan_summary"],
+        "todos": work["todos"],
+        "acceptance_criteria": work["acceptance_criteria"],
+        "verification_commands": work["verification_commands"],
+        "research_notes": work["research_notes"],
+        "sources": work["sources"],
+        "agent_handoffs": work["handoffs"],
+        "code_agent_summary": work["code_agent_summary"],
+        "last_error": "",  # consumed: cleared so a fresh attempt starts clean
+        # Lightweight record only (no tool/reasoning payload) — safe across attempts.
+        "messages": [AIMessage(content=f"[planner] {last_ai}")],
     }
 
 
 # --------------------------------------------------------------------------- #
 # verifier
 # --------------------------------------------------------------------------- #
-# Strip a leading `cd <absolute-path> &&|;` that the planner sometimes prepends.
+# Strip a leading `cd <absolute-path> &&|;` that the supervisor sometimes prepends.
 # Verification commands already run with cwd=workspace (see _run_verification), so
 # an absolute cd (e.g. `cd /workspace &&`) is the model wrongly assuming a mount
-# point that does not exist. Relative `cd` is left alone — it works inside the
-# workspace. We treat the planner's command string as untrusted input and
-# normalise it at the boundary rather than relying on the prompt alone.
+# point that does not exist. Relative `cd` is left alone. We treat the command
+# string as untrusted input and normalise it at the boundary.
 _LEADING_ABS_CD = re.compile(r"""^\s*cd\s+(['"]?)/[^&;|]*\1\s*(?:&&|;|$)\s*""")
 
 
@@ -313,7 +401,10 @@ def _run_verification(
         except subprocess.TimeoutExpired:
             results.append(
                 VerificationResult(
-                    command=cmd, ok=False, exit_code=None, stdout="",
+                    command=cmd,
+                    ok=False,
+                    exit_code=None,
+                    stdout="",
                     stderr=f"timed out after {VERIFY_CMD_TIMEOUT}s",
                 )
             )
@@ -354,7 +445,8 @@ def verifier_node(state: LaoyuGraphState) -> dict:
         plan_summary=state.get("plan_summary", ""),
         acceptance=_bullets(state.get("acceptance_criteria", [])),
         commands=_bullets(state.get("verification_commands", [])),
-        actor_summary=state.get("last_actor_summary", ""),
+        code_agent_summary=state.get("code_agent_summary", ""),
+        sources=_sources_text(state.get("sources", [])),
     )
     messages = [SystemMessage(content=VERIFIER_PROMPT), HumanMessage(content=human)]
 
@@ -428,6 +520,9 @@ def _deterministic_report(state: LaoyuGraphState) -> str:
         "Verification results:",
         _results_text(state.get("verification_results", [])),
     ]
+    sources = state.get("sources", [])
+    if sources:
+        lines += ["", "Sources:", _sources_text(sources)]
     if not passed and state.get("last_error"):
         lines += ["", f"Remaining issue: {state['last_error']}"]
     return "\n".join(lines)

@@ -1,4 +1,4 @@
-"""Typer CLI entry point. Renders the stage-2 workflow event stream with rich.
+"""Typer CLI entry point. Renders the stage-3 workflow event stream with rich.
 
 Usage:
     laoyuclaw "<task>" --workspace <path> --max-attempts 3
@@ -40,7 +40,14 @@ def _render_plan(event: dict) -> None:
         lines.append("\nVerification commands:")
         lines += [f"  $ {c}" for c in vc]
     console.print(
-        Panel("\n".join(lines), title=f"📋 Planner ({tag})", border_style="blue", expand=False)
+        Panel("\n".join(lines), title=f"📋 Supervisor ({tag})", border_style="blue", expand=False)
+    )
+
+
+def _render_handoff(event: dict) -> None:
+    console.print(
+        f"🤝 [bold magenta]{event.get('from_agent')} → {event.get('to_agent')}[/bold magenta] "
+        f"[dim]{event.get('instruction', '')[:200]}[/dim]"
     )
 
 
@@ -48,7 +55,7 @@ def _render_tool_call(node: str, name: str, args: dict) -> None:
     args_str = json.dumps(args, ensure_ascii=False)
     if len(args_str) > 300:
         args_str = args_str[:300] + " ..."
-    icon = "🔧" if node == "actor" else "🔎"
+    icon = "🔧" if node in ("actor", "codeAgent") else "🔎"
     console.print(f"{icon} [bold cyan]{node} → {name}[/bold cyan] [dim]{args_str}[/dim]")
 
 
@@ -116,7 +123,7 @@ def main(
         3, "--max-attempts", help="Max plan/act/verify attempts before giving up."
     ),
 ) -> None:
-    """Run a task through the LaoyuClaw plan→act→verify workflow inside WORKSPACE."""
+    """Run a task through the LaoyuClaw supervisor→verify workflow inside WORKSPACE."""
     ws = ensure_workspace(workspace)
     console.print(f"[green]workspace:[/green] {ws}")
 
@@ -133,21 +140,28 @@ def main(
             etype = event["type"]
             if etype == "plan":
                 _render_plan(event)
+            elif etype == "handoff":
+                _render_handoff(event)
             elif etype == "tool_call":
                 _render_tool_call(event.get("node", ""), event["name"], event["args"])
             elif etype == "tool_result":
                 _render_tool_result(event["name"], event["result"])
-            elif etype == "actor_summary":
+            elif etype == "code_summary":
                 if event.get("content", "").strip():
                     console.print(
-                        Panel(event["content"], title="🔧 Actor", border_style="cyan", expand=False)
+                        Panel(event["content"], title="🔧 codeAgent", border_style="cyan", expand=False)
+                    )
+            elif etype == "supervisor_summary":
+                if event.get("content", "").strip():
+                    console.print(
+                        Panel(event["content"], title="🧭 Supervisor", border_style="blue", expand=False)
                     )
             elif etype == "verdict":
                 _render_verdict(event)
             elif etype == "final_answer":
                 final = event["content"]
                 passed = event.get("passed", False)
-            # "ai_message" events are interim reasoning; not printed to reduce noise.
+            # "ai_message" / "search_results" events are interim; not printed to reduce noise.
     except Exception as exc:  # noqa: BLE001 - clean error for the user
         console.print(f"[red]Agent error: {exc}[/red]")
         raise typer.Exit(code=1)

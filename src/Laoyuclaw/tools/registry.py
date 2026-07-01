@@ -3,10 +3,11 @@
 Each ``_build_*`` helper binds the per-run :class:`RuntimeState` into its tool
 via a closure, so the model never sees (or controls) the workspace argument.
 
-- ``build_tools(state)`` — the full actor toolset (read + write + shell).
+- ``build_tools(state)`` — the full codeAgent toolset (read + write + shell).
 - ``build_read_only_tools(state)`` — the subset the verifier is allowed: it can
-  inspect the workspace (read, grep) but cannot mutate it. Objective execution
-  during verification is done separately by running ``verification_commands``.
+  inspect the workspace (read, grep) and read the durable notepad, but cannot
+  mutate it. Objective execution during verification is done separately by
+  running ``verification_commands``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ..core.state import RuntimeState
 from . import bash_tool, file_tools, grep_tool
+from .notepad_tools import build_notepad_read_tool
 
 
 class FileReadArgs(BaseModel):
@@ -102,7 +104,7 @@ def _bash_tool(state: RuntimeState) -> StructuredTool:
 
 
 def build_tools(state: RuntimeState) -> list[StructuredTool]:
-    """Return the full actor StructuredTool list, bound to ``state``."""
+    """Return the full codeAgent StructuredTool list, bound to ``state``."""
     return [
         _read_tool(state),
         _write_tool(state),
@@ -117,4 +119,5 @@ def build_read_only_tools(state: RuntimeState) -> list[StructuredTool]:
     return [
         _read_tool(state),
         _grep_tool(state),
+        build_notepad_read_tool(state),
     ]

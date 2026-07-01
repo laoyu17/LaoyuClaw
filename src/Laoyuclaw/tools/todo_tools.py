@@ -1,12 +1,15 @@
-"""Structured tools for the stage-2 workflow: planning and progress tracking.
+"""Structured tools for the workflow: planning and progress tracking.
 
-- ``TodoWriteTool`` is used by the *planner* purely as a structured-output
+- ``TodoWriteTool`` is used by the *supervisor* purely as a structured-output
   vehicle: the model emits one tool call whose args ARE the plan, and the
-  planner reads those args off the AI message (the tool is never executed).
-- ``TodoUpdateTool`` is used by the *actor* to mark todo progress mid-run. It
-  records each update into a caller-supplied sink (list) via a closure, the
-  same ``functools.partial`` pattern used for workspace tools in
+  supervisor node reads those args off the tool_call event (the tool body is a
+  no-op).
+- ``TodoUpdateTool`` is used by the *codeAgent* to mark todo progress mid-run. It
+  records each update into a caller-supplied sink (list) via a closure, the same
+  ``functools.partial`` pattern used for workspace tools in
   :mod:`Laoyuclaw.tools.registry`.
+- ``merge_todo_updates`` applies a list of such updates onto the plan's todo list
+  (shared by the supervisor node and codeAgent).
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ TODO_STATUSES = ("pending", "in_progress", "completed", "blocked")
 
 
 class TodoSpec(BaseModel):
-    """One planned step, as emitted by the planner."""
+    """One planned step, as emitted by the supervisor."""
 
     id: str = Field(description="Short stable id for the step, e.g. 't1'.")
     content: str = Field(description="What this step accomplishes (imperative).")
@@ -59,12 +62,12 @@ class TodoUpdateArgs(BaseModel):
 
 
 def _plan_noop(**_kwargs) -> str:
-    # Never actually executed: the planner reads args off the tool call.
+    # Never used for its return value: the supervisor reads args off the tool call.
     return "plan recorded"
 
 
 def build_todo_write_tool() -> StructuredTool:
-    """StructuredTool the planner binds to emit a plan as a tool call."""
+    """StructuredTool the supervisor binds to emit a plan as a tool call."""
     return StructuredTool.from_function(
         func=_plan_noop,
         name="TodoWriteTool",
@@ -82,10 +85,24 @@ def _apply_update(sink: list[dict], id: str, status: str, note: str = "") -> str
 
 
 def build_todo_update_tool(sink: list[dict]) -> StructuredTool:
-    """StructuredTool the actor uses to mark todo progress into ``sink``."""
+    """StructuredTool the codeAgent uses to mark todo progress into ``sink``."""
     return StructuredTool.from_function(
         func=partial(_apply_update, sink),
         name="TodoUpdateTool",
         description="Update the status of one planned todo as you make progress.",
         args_schema=TodoUpdateArgs,
     )
+
+
+def merge_todo_updates(todos: list[dict], updates: list[dict]) -> list[dict]:
+    """Apply ``updates`` (id/status/note) onto ``todos``, preserving order."""
+    by_id = {t["id"]: dict(t) for t in todos}
+    for upd in updates:
+        tid = upd.get("id")
+        if tid in by_id:
+            status = upd.get("status", by_id[tid]["status"])
+            if status in TODO_STATUSES:
+                by_id[tid]["status"] = status
+            if upd.get("note"):
+                by_id[tid]["note"] = upd["note"]
+    return [by_id[t["id"]] for t in todos]

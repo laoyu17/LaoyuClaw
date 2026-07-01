@@ -1,15 +1,16 @@
-"""ReAct primitives and the stage-2 workflow driver.
+"""ReAct primitives and the workflow driver.
 
 This module exposes:
 
 - ``react_steps`` — the reusable think/act/observe loop. It invokes a bound
   model, runs any tool calls, feeds results back, and *yields* structured
   events. It mutates the passed ``messages`` list in place so the caller keeps
-  the full transcript. Both the actor and verifier graph nodes build on it.
+  the full transcript. The supervisor node, its specialist sub-agents
+  (``agents/``), and the verifier node all build on it.
 - ``stream_agent_events`` — the stage-1 single-loop agent (kept for the simple
   one-shot mode / tests), built on ``react_steps``.
-- ``stream_workflow_events`` — the stage-2 entry point: it runs the compiled
-  planner→actor→verifier→final graph and re-yields unified events for a UI.
+- ``stream_workflow_events`` — the stage-3 entry point: it runs the compiled
+  planner(supervisor)→verifier→final graph and re-yields unified events for a UI.
 
 Event shapes (stage-1 / low level):
     {"type": "ai_message",   "content": str}
@@ -37,7 +38,7 @@ from ..tools.registry import build_tools
 from .paths import ensure_workspace
 from .state import RuntimeState
 
-# Kept for the stage-1 single-loop mode. Stage-2 prompts live in prompts/stage2.py.
+# Kept for the stage-1 single-loop mode. Workflow prompts live in prompts/.
 ACTOR_PROMPT = """You are the actor node in LaoyuClaw's ReAct workflow.
 
 You implement the user's task using tools. Work inside the workspace only.
@@ -113,7 +114,7 @@ def stream_agent_events(
 ) -> Iterator[dict]:
     """Stage-1 single-loop ReAct agent: think/act until done, then summarise.
 
-    Kept for the simple one-shot path and tests; the stage-2 workflow uses
+    Kept for the simple one-shot path and tests; the multi-node workflow uses
     :func:`stream_workflow_events`.
     """
     state = RuntimeState(workspace=ensure_workspace(workspace))
@@ -142,12 +143,15 @@ def stream_workflow_events(
     model: str = DEFAULT_MODEL,
     reasoning_effort: str = "high",
 ) -> Iterator[dict]:
-    """Stage-2 entry point: run the plan→act→verify→final graph, yield events.
+    """Stage-3 entry point: run the supervisor→verify→final graph, yield events.
 
     Unified events for a UI:
         {"type": "plan", "node": "planner", plan_summary, todos, ...}
+        {"type": "handoff", "node": "planner", from_agent, to_agent, instruction}
         {"type": "tool_call" / "tool_result" / "ai_message", "node": ...}
-        {"type": "actor_summary", "node": "actor", "content": str}
+        {"type": "search_results", "node": "searchAgent", queries, sources}
+        {"type": "code_summary", "node": "codeAgent", "content": str}
+        {"type": "supervisor_summary", "node": "planner", "content": str}
         {"type": "verdict", "node": "verifier", passed, reason, checks, ...}
         {"type": "final_answer", "content": str, "passed": bool}
     """
@@ -161,6 +165,10 @@ def stream_workflow_events(
         "runtime": runtime,
         "messages": [],
         "todos": [],
+        "research_notes": "",
+        "sources": [],
+        "agent_handoffs": [],
+        "code_agent_summary": "",
         "attempts": 0,
         "max_attempts": max_attempts,
         "model": model,
