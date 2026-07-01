@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "laoyuclaw"
-version = "0.1.0"
-description = "LaoyuClaw - a minimal ReAct coding agent CLI powered by DeepSeek"
+version = "0.2.0"
+description = "LaoyuClaw - a plan/act/verify coding agent CLI powered by DeepSeek + LangGraph"
 requires-python = ">=3.10"
 dependencies = [
     "typer>=0.12",
@@ -13,6 +13,7 @@ dependencies = [
     "langchain>=0.3",
     "langchain-core>=0.3",
     "langchain-openai>=0.2",
+    "langgraph>=1.0",
 ]
 
 [project.scripts]

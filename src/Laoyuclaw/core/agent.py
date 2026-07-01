@@ -1,10 +1,17 @@
-"""The ReAct loop, exposed as a stream of events.
+"""ReAct primitives and the stage-2 workflow driver.
 
-``stream_agent_events`` drives the actor node: it asks the model what to do,
-runs any tool calls, feeds results back, and repeats. Instead of printing, it
-*yields* structured events so any front-end (CLI, TUI, web) can render them.
+This module exposes:
 
-Event shapes:
+- ``react_steps`` — the reusable think/act/observe loop. It invokes a bound
+  model, runs any tool calls, feeds results back, and *yields* structured
+  events. It mutates the passed ``messages`` list in place so the caller keeps
+  the full transcript. Both the actor and verifier graph nodes build on it.
+- ``stream_agent_events`` — the stage-1 single-loop agent (kept for the simple
+  one-shot mode / tests), built on ``react_steps``.
+- ``stream_workflow_events`` — the stage-2 entry point: it runs the compiled
+  planner→actor→verifier→final graph and re-yields unified events for a UI.
+
+Event shapes (stage-1 / low level):
     {"type": "ai_message",   "content": str}
     {"type": "tool_call",    "name": str, "args": dict}
     {"type": "tool_result",  "name": str, "result": dict}
@@ -30,6 +37,7 @@ from ..tools.registry import build_tools
 from .paths import ensure_workspace
 from .state import RuntimeState
 
+# Kept for the stage-1 single-loop mode. Stage-2 prompts live in prompts/stage2.py.
 ACTOR_PROMPT = """You are the actor node in LaoyuClaw's ReAct workflow.
 
 You implement the user's task using tools. Work inside the workspace only.
@@ -58,41 +66,22 @@ def execute_tool(tool_map: dict[str, StructuredTool], call: dict) -> dict[str, A
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-def stream_agent_events(
-    task: str,
+def react_steps(
+    agent: Any,
+    tool_map: dict[str, StructuredTool],
+    messages: list[BaseMessage],
     *,
-    workspace: str | Path,
     max_loops: int = 10,
-    model: str = DEFAULT_MODEL,
-    reasoning_effort: str = "high",
 ) -> Iterator[dict]:
-    """Run the ReAct loop for ``task``, yielding events as they happen.
+    """Drive a ReAct loop over ``messages`` (mutated in place), yielding events.
 
-    Args:
-        task: Natural-language task for the agent.
-        workspace: Directory that bounds every tool operation (auto-created).
-        max_loops: Hard cap on think/act iterations.
-        model: DeepSeek model id.
-        reasoning_effort: Thinking effort ("high" or "max").
-
-    Yields:
-        Event dicts (see module docstring).
+    Yields ``ai_message`` / ``tool_call`` / ``tool_result`` events. Stops when
+    the model returns no tool calls or after ``max_loops`` iterations. Does not
+    yield ``final_answer`` — the caller decides how to conclude.
     """
-    state = RuntimeState(workspace=ensure_workspace(workspace))
-    tools = build_tools(state)
-    tool_map = {t.name: t for t in tools}
-    agent = create_model(model=model, reasoning_effort=reasoning_effort).bind_tools(tools)
-
-    messages: list[BaseMessage] = [
-        SystemMessage(content=ACTOR_PROMPT),
-        HumanMessage(content=task),
-    ]
-    last_ai_content = ""
-
     for _ in range(max_loops):
         response = agent.invoke(messages)
         messages.append(response)
-        last_ai_content = response.content or last_ai_content
         yield {"type": "ai_message", "content": response.content or ""}
 
         tool_calls = response.tool_calls
@@ -113,4 +102,81 @@ def stream_agent_events(
             )
             yield {"type": "tool_result", "name": name, "result": result}
 
+
+def stream_agent_events(
+    task: str,
+    *,
+    workspace: str | Path,
+    max_loops: int = 10,
+    model: str = DEFAULT_MODEL,
+    reasoning_effort: str = "high",
+) -> Iterator[dict]:
+    """Stage-1 single-loop ReAct agent: think/act until done, then summarise.
+
+    Kept for the simple one-shot path and tests; the stage-2 workflow uses
+    :func:`stream_workflow_events`.
+    """
+    state = RuntimeState(workspace=ensure_workspace(workspace))
+    tools = build_tools(state)
+    tool_map = {t.name: t for t in tools}
+    agent = create_model(model=model, reasoning_effort=reasoning_effort).bind_tools(tools)
+
+    messages: list[BaseMessage] = [
+        SystemMessage(content=ACTOR_PROMPT),
+        HumanMessage(content=task),
+    ]
+    last_ai_content = ""
+    for event in react_steps(agent, tool_map, messages, max_loops=max_loops):
+        if event["type"] == "ai_message":
+            last_ai_content = event["content"] or last_ai_content
+        yield event
+
     yield {"type": "final_answer", "content": last_ai_content}
+
+
+def stream_workflow_events(
+    task: str,
+    *,
+    workspace: str | Path,
+    max_attempts: int = 3,
+    model: str = DEFAULT_MODEL,
+    reasoning_effort: str = "high",
+) -> Iterator[dict]:
+    """Stage-2 entry point: run the plan→act→verify→final graph, yield events.
+
+    Unified events for a UI:
+        {"type": "plan", "node": "planner", plan_summary, todos, ...}
+        {"type": "tool_call" / "tool_result" / "ai_message", "node": ...}
+        {"type": "actor_summary", "node": "actor", "content": str}
+        {"type": "verdict", "node": "verifier", passed, reason, checks, ...}
+        {"type": "final_answer", "content": str, "passed": bool}
+    """
+    # Local import breaks the import cycle (graph.nodes imports react_steps here).
+    from ..graph.workflow import build_workflow
+
+    runtime = RuntimeState(workspace=ensure_workspace(workspace))
+    app = build_workflow()
+    inputs: dict[str, Any] = {
+        "task": task,
+        "runtime": runtime,
+        "messages": [],
+        "todos": [],
+        "attempts": 0,
+        "max_attempts": max_attempts,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+    }
+
+    for mode, chunk in app.stream(inputs, stream_mode=["updates", "custom"]):
+        if mode == "custom":
+            # Per-step events written by nodes via get_stream_writer().
+            yield chunk
+        elif mode == "updates":
+            # Node-level state deltas; surface the final answer here.
+            for node, delta in chunk.items():
+                if node == "final" and "final_answer" in delta:
+                    yield {
+                        "type": "final_answer",
+                        "content": delta.get("final_answer", ""),
+                        "passed": delta.get("passed", False),
+                    }

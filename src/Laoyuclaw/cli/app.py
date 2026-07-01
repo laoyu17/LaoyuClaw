@@ -1,7 +1,7 @@
-"""Typer CLI entry point. Renders the agent event stream live with rich.
+"""Typer CLI entry point. Renders the stage-2 workflow event stream with rich.
 
 Usage:
-    laoyuclaw "<task>" --workspace <path>
+    laoyuclaw "<task>" --workspace <path> --max-attempts 3
 """
 
 from __future__ import annotations
@@ -13,21 +13,43 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from ..core.agent import stream_agent_events
+from ..core.agent import stream_workflow_events
 from ..core.paths import ensure_workspace
 from ..providers.deepseek_provider import DEFAULT_MODEL
 
-app = typer.Typer(add_completion=False, help="LaoyuClaw - a minimal ReAct coding agent.")
+app = typer.Typer(add_completion=False, help="LaoyuClaw - a plan/act/verify coding agent.")
 console = Console()
 
 MAX_RESULT_PREVIEW = 1500
 
 
-def _render_tool_call(name: str, args: dict) -> None:
+def _render_plan(event: dict) -> None:
+    tag = "revised plan" if event.get("revised") else "plan"
+    lines = [event.get("plan_summary", "")]
+    todos = event.get("todos", [])
+    if todos:
+        lines.append("")
+        for t in todos:
+            lines.append(f"  • [{t.get('status')}] {t.get('id')}: {t.get('content')}")
+    ac = event.get("acceptance_criteria", [])
+    if ac:
+        lines.append("\nAcceptance criteria:")
+        lines += [f"  - {c}" for c in ac]
+    vc = event.get("verification_commands", [])
+    if vc:
+        lines.append("\nVerification commands:")
+        lines += [f"  $ {c}" for c in vc]
+    console.print(
+        Panel("\n".join(lines), title=f"📋 Planner ({tag})", border_style="blue", expand=False)
+    )
+
+
+def _render_tool_call(node: str, name: str, args: dict) -> None:
     args_str = json.dumps(args, ensure_ascii=False)
     if len(args_str) > 300:
         args_str = args_str[:300] + " ..."
-    console.print(f"[bold cyan]→ {name}[/bold cyan] [dim]{args_str}[/dim]")
+    icon = "🔧" if node == "actor" else "🔎"
+    console.print(f"{icon} [bold cyan]{node} → {name}[/bold cyan] [dim]{args_str}[/dim]")
 
 
 def _render_tool_result(name: str, result: dict) -> None:
@@ -40,6 +62,41 @@ def _render_tool_result(name: str, result: dict) -> None:
     console.print(f"  [green]✓ {name}[/green]")
     if output.strip():
         console.print(Panel(output, border_style="bright_black", expand=False))
+
+
+def _render_verdict(event: dict) -> None:
+    passed = event.get("passed", False)
+    icon = "✅" if passed else "❌"
+    style = "green" if passed else "red"
+    lines = [
+        f"passed={passed} (llm={event.get('llm_passed')}, commands_ok={event.get('commands_ok')})",
+        f"reason: {event.get('reason', '')}",
+    ]
+    checks = event.get("checks", [])
+    if checks:
+        lines.append("")
+        for c in checks:
+            mark = "✓" if c.get("passed") else "✗"
+            lines.append(f"  {mark} {c.get('name')}: {c.get('detail')}")
+    results = event.get("verification_results", [])
+    if results:
+        lines.append("\ncommands:")
+        for r in results:
+            state = "ok" if r["ok"] else f"FAIL(exit={r['exit_code']})"
+            lines.append(f"  $ {r['command']} -> {state}")
+            if not r["ok"] and r.get("stderr"):
+                lines.append(f"      {r['stderr'].strip()[:200]}")
+    nxt = event.get("recommended_next_instruction")
+    if not passed and nxt:
+        lines.append(f"\nnext: {nxt}")
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title=f"{icon} Verifier (attempt {event.get('attempts')})",
+            border_style=style,
+            expand=False,
+        )
+    )
 
 
 @app.command()
@@ -55,41 +112,57 @@ def main(
     reasoning_effort: str = typer.Option(
         "high", "--reasoning-effort", help="Thinking effort: high or max."
     ),
-    max_loops: int = typer.Option(10, "--max-loops", help="Max ReAct iterations."),
+    max_attempts: int = typer.Option(
+        3, "--max-attempts", help="Max plan/act/verify attempts before giving up."
+    ),
 ) -> None:
-    """Run a task with the LaoyuClaw agent inside WORKSPACE."""
+    """Run a task through the LaoyuClaw plan→act→verify workflow inside WORKSPACE."""
     ws = ensure_workspace(workspace)
     console.print(f"[green]workspace:[/green] {ws}")
 
     final = ""
+    passed = False
     try:
-        for event in stream_agent_events(
+        for event in stream_workflow_events(
             task,
             workspace=ws,
-            max_loops=max_loops,
+            max_attempts=max_attempts,
             model=model,
             reasoning_effort=reasoning_effort,
         ):
             etype = event["type"]
-            if etype == "tool_call":
-                _render_tool_call(event["name"], event["args"])
+            if etype == "plan":
+                _render_plan(event)
+            elif etype == "tool_call":
+                _render_tool_call(event.get("node", ""), event["name"], event["args"])
             elif etype == "tool_result":
                 _render_tool_result(event["name"], event["result"])
+            elif etype == "actor_summary":
+                if event.get("content", "").strip():
+                    console.print(
+                        Panel(event["content"], title="🔧 Actor", border_style="cyan", expand=False)
+                    )
+            elif etype == "verdict":
+                _render_verdict(event)
             elif etype == "final_answer":
                 final = event["content"]
-            # "ai_message" events are interim; the summary arrives via final_answer.
+                passed = event.get("passed", False)
+            # "ai_message" events are interim reasoning; not printed to reduce noise.
     except Exception as exc:  # noqa: BLE001 - clean error for the user
         console.print(f"[red]Agent error: {exc}[/red]")
         raise typer.Exit(code=1)
 
-    console.print(Panel(final or "(no output)", title="final answer", border_style="green"))
+    console.print(
+        Panel(
+            final or "(no output)",
+            title="📝 Final",
+            border_style="green" if passed else "red",
+        )
+    )
 
 
 def run() -> None:
-    """Console-script entry point: ``laoyuclaw <task> [options]``.
-
-    Uses ``typer.run`` so the task is a positional arg with no subcommand name.
-    """
+    """Console-script entry point: ``laoyuclaw <task> [options]``."""
     typer.run(main)
 
 

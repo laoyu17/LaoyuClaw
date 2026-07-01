@@ -1,8 +1,12 @@
 """Tool registry: wrap the raw tool functions as LangChain StructuredTools.
 
-``build_tools(state)`` binds the per-run :class:`RuntimeState` into each tool via
-a closure, so the model never sees (or controls) the workspace argument. The
-returned list is ready for ``model.bind_tools(...)``.
+Each ``_build_*`` helper binds the per-run :class:`RuntimeState` into its tool
+via a closure, so the model never sees (or controls) the workspace argument.
+
+- ``build_tools(state)`` — the full actor toolset (read + write + shell).
+- ``build_read_only_tools(state)`` — the subset the verifier is allowed: it can
+  inspect the workspace (read, grep) but cannot mutate it. Objective execution
+  during verification is done separately by running ``verification_commands``.
 """
 
 from __future__ import annotations
@@ -52,37 +56,65 @@ class BashArgs(BaseModel):
     )
 
 
+def _read_tool(state: RuntimeState) -> StructuredTool:
+    return StructuredTool.from_function(
+        func=partial(file_tools.file_read, state),
+        name="FileReadTool",
+        description="Read a text file from the workspace as numbered lines.",
+        args_schema=FileReadArgs,
+    )
+
+
+def _grep_tool(state: RuntimeState) -> StructuredTool:
+    return StructuredTool.from_function(
+        func=partial(grep_tool.grep, state),
+        name="GrepTool",
+        description="Regex-search workspace files; returns relpath:lineno:line.",
+        args_schema=GrepArgs,
+    )
+
+
+def _write_tool(state: RuntimeState) -> StructuredTool:
+    return StructuredTool.from_function(
+        func=partial(file_tools.file_write, state),
+        name="FileWriteTool",
+        description="Create or overwrite a file in the workspace.",
+        args_schema=FileWriteArgs,
+    )
+
+
+def _edit_tool(state: RuntimeState) -> StructuredTool:
+    return StructuredTool.from_function(
+        func=partial(file_tools.file_edit, state),
+        name="FileEditTool",
+        description="Replace a unique text fragment in a workspace file.",
+        args_schema=FileEditArgs,
+    )
+
+
+def _bash_tool(state: RuntimeState) -> StructuredTool:
+    return StructuredTool.from_function(
+        func=partial(bash_tool.bash, state),
+        name="BashTool",
+        description="Run a shell command inside the workspace with a timeout.",
+        args_schema=BashArgs,
+    )
+
+
 def build_tools(state: RuntimeState) -> list[StructuredTool]:
-    """Return the StructuredTool list for this run, bound to ``state``."""
+    """Return the full actor StructuredTool list, bound to ``state``."""
     return [
-        StructuredTool.from_function(
-            func=partial(file_tools.file_read, state),
-            name="FileReadTool",
-            description="Read a text file from the workspace as numbered lines.",
-            args_schema=FileReadArgs,
-        ),
-        StructuredTool.from_function(
-            func=partial(file_tools.file_write, state),
-            name="FileWriteTool",
-            description="Create or overwrite a file in the workspace.",
-            args_schema=FileWriteArgs,
-        ),
-        StructuredTool.from_function(
-            func=partial(file_tools.file_edit, state),
-            name="FileEditTool",
-            description="Replace a unique text fragment in a workspace file.",
-            args_schema=FileEditArgs,
-        ),
-        StructuredTool.from_function(
-            func=partial(grep_tool.grep, state),
-            name="GrepTool",
-            description="Regex-search workspace files; returns relpath:lineno:line.",
-            args_schema=GrepArgs,
-        ),
-        StructuredTool.from_function(
-            func=partial(bash_tool.bash, state),
-            name="BashTool",
-            description="Run a shell command inside the workspace with a timeout.",
-            args_schema=BashArgs,
-        ),
+        _read_tool(state),
+        _write_tool(state),
+        _edit_tool(state),
+        _grep_tool(state),
+        _bash_tool(state),
+    ]
+
+
+def build_read_only_tools(state: RuntimeState) -> list[StructuredTool]:
+    """Return the read-only subset (inspect but never mutate) for the verifier."""
+    return [
+        _read_tool(state),
+        _grep_tool(state),
     ]
