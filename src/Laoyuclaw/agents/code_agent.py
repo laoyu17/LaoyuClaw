@@ -4,9 +4,10 @@
 TodoUpdateTool and the NOTEPAD tools, executes the supervisor's instruction,
 marks todo progress, and returns the merged todos and a concise summary.
 
-The full "layered memory snapshot" (session context + compression) is deferred;
-``_memory_snapshot`` is the placeholder interface — for now it only surfaces the
-research notes / sources already on the state. See design.md §stage-3.
+The layered-memory snapshot spliced into its prompt is assembled by
+``graph/memory.build_layered_memory`` (rules + working memory + durable
+history/notepad store), replacing the earlier research-notes-only stub. See
+design.md §stage-4.
 """
 
 from __future__ import annotations
@@ -17,6 +18,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..core.agent import react_steps
 from ..core.state import RuntimeState
+from ..graph.memory import (
+    build_layered_memory,
+    format_layered_memory_for_prompt,
+    memory_event,
+)
 from ..prompts.stage3 import CODE_AGENT_PROMPT, CODE_AGENT_TEMPLATE
 from ..providers.deepseek_provider import DEFAULT_MODEL, create_model
 from ..tools.notepad_tools import build_notepad_append_tool, build_notepad_read_tool
@@ -52,21 +58,6 @@ def _todos_text(todos: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _memory_snapshot(state: dict) -> str:
-    """Deferred layered-memory stub: surface prior research notes + sources only."""
-    parts: list[str] = []
-    notes = state.get("research_notes")
-    if notes:
-        parts.append("Research notes:\n" + notes)
-    sources = state.get("sources") or []
-    if sources:
-        parts.append(
-            "Sources:\n"
-            + "\n".join(f"- {s.get('title', '')}: {s.get('url', '')}" for s in sources)
-        )
-    return "\n\n".join(parts) if parts else "(no prior research notes)"
-
-
 def run_code_agent(
     state: dict,
     instruction: str,
@@ -92,6 +83,9 @@ def run_code_agent(
     tool_map = {t.name: t for t in tools}
     agent = _model(state).bind_tools(tools)
 
+    memory = build_layered_memory(state, node="codeAgent")
+    writer(memory_event(memory, node="codeAgent"))
+
     human = CODE_AGENT_TEMPLATE.format(
         task=state.get("task", ""),
         instruction=instruction,
@@ -99,7 +93,7 @@ def run_code_agent(
         todos=_todos_text(state.get("todos", []) or []),
         acceptance=_bullets(state.get("acceptance_criteria", []) or []),
         commands=_bullets(state.get("verification_commands", []) or []),
-        memory=_memory_snapshot(state),
+        memory=format_layered_memory_for_prompt(memory),
     )
     messages = [SystemMessage(content=CODE_AGENT_PROMPT), HumanMessage(content=human)]
 

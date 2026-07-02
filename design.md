@@ -7,11 +7,12 @@
 
 学习/实验一个**能自我校验的 coding agent CLI**：给一个自然语言任务，agent 先规划、再执行、再独立验收，验收不过就带着错误信息回去改计划、重试，直到通过或用尽次数。用途是练习 ReAct + 工具调用 + **LangGraph 多节点编排** + **多 agent（supervisor）编排** + DeepSeek。
 
-演进为三个阶段，代码里多条路径共存：
+演进为四个阶段，代码里多条路径共存：
 
 - **Stage-1（单环 ReAct）**：`core/agent.py:stream_agent_events`。最小的 think→act→observe 单循环，保留作简单一次性模式与底层复用。
 - **Stage-2（plan/act/verify 图）**：LangGraph 编排的 planner→actor→verifier→final，带失败回环。已被 stage-3 取代（actor 节点并入 supervisor 委派），其 prompt 常量保留在 `prompts/stage2.py` 作参考/stage-1 复用。
 - **Stage-3（supervisor 多 agent）**：planner 升级为 **supervisor**，节点内经工具委派两个专家 sub-agent（searchAgent / codeAgent），不再有独立 actor 节点。**当前 CLI 默认走 stage-3**。
+- **Stage-4（上下文管理外壳）**：在 stage-3 循环外包一层 `context_monitor` → `context_compressor`：每次 planner/verifier 跳转先过 monitor 估算 token 足迹（messages + 分层 memory），超限则先压缩再继续。**`build_workflow()` 现默认含此外壳**。
 
 ## 2. 架构
 
@@ -38,6 +39,8 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 | planner (supervisor) | `graph/nodes.py:planner_node` | `bind_tools([TodoWriteTool, CallSearchAgentTool, CallCodeAgentTool])`，跑 `react_steps`（≤`SUPERVISOR_MAX_LOOPS`）：先发 TodoWriteTool 发布计划（其 args 即计划，从 tool_call 事件读出），再按需委派 search/code sub-agent。失败重来时用 `last_error` 修订（`SUPERVISE_REVISE_TEMPLATE`） |
 | verifier | `graph/nodes.py:verifier_node` | 只读 agent（Read+Grep+**NotepadRead**）独立审查 + **另外真跑** `verification_commands`（subprocess 收退出码）。`passed = LLM 判定 AND 所有命令退出码 0` |
 | final | `graph/nodes.py:final_node` | 把结构化结果（含 sources）拼成确定性报告，再用 `FINAL_PROMPT` 让 LLM 润色成散文；LLM 失败则回退确定性报告 |
+| context_monitor | `graph/nodes.py:context_monitor_node` | 估算 `messages + 分层 memory` 的 token（`get_num_tokens_from_messages`，异常回退 `len//4`），`should_compress = tokens > context_token_limit`（默认 400k，env `LAOYU_CONTEXT_TOKEN_LIMIT` 覆盖）。**不自判 max_attempts**——终点由上游写入的 `context_next_node` 决定 |
+| context_compressor | `graph/nodes.py:context_compressor_node` | 用 LLM 把 messages+memory 蒸馏成 JSON 摘要，`RemoveMessage(REMOVE_ALL_MESSAGES)` 清空消息窗口 + 一条 `AIMessage(summary)` 起新，落 `HISTORY_SUMMARY.md`，并截断 research_notes/handoffs/code_summary；LLM/JSON 失败回退确定性摘要 |
 
 ### 2.3 专家 sub-agent（`agents/`，被 supervisor 用工具委派）
 
@@ -47,7 +50,7 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 | codeAgent | `agents/code_agent.py:run_code_agent` | `build_tools(runtime)+TodoUpdateTool+Notepad(Append/Read)`，跑 `react_steps`（≤10 环）实现 supervisor 的指令；显式标 todo 进度、把持久要点写进 NOTEPAD.md，返回合并后的 todos + 摘要 |
 
 - **委派工具**：`CallSearchAgentTool`/`CallCodeAgentTool`（schema `CallAgentArgs.instruction`）在 `graph/nodes.py` 内以闭包构造，闭进 `state`/`writer`/共享 `work` 累加器；工具体真跑 sub-agent，把结果写进 `work` 并回一段摘要给 supervisor 模型。
-- **状态**：`graph/state.py:LaoyuGraphState`（`TypedDict, total=False`）。stage-3 新增 `research_notes: str`、`sources: list[SourceItem]`、`agent_handoffs: list[AgentHandoff]`、`code_agent_summary: str`。只有 `messages` 用 `add_messages` reducer 合并，其余键被节点返回值覆盖。`TodoItem/SourceItem/AgentHandoff/VerificationResult/VerificationCheck` 都定义在同文件。
+- **状态**：`graph/state.py:LaoyuGraphState`（`TypedDict, total=False`）。stage-3 新增 `research_notes: str`、`sources: list[SourceItem]`、`agent_handoffs: list[AgentHandoff]`、`code_agent_summary: str`。stage-4 新增 `session_id/session_turn`、`verifier_summary`、`context_summary/context_token_count/context_token_limit/context_should_compress/context_next_node`、`compression_events: list[CompressionEvent]`、`memory_snapshot: LayeredMemory`、`history_summary`。只有 `messages` 用 `add_messages` reducer 合并，其余键被节点返回值覆盖。`TodoItem/SourceItem/AgentHandoff/VerificationResult/VerificationCheck` 都定义在同文件。
 - **路由**：`graph/nodes.py:verifier_route` —— `passed`→final；`attempts>=max_attempts`→final；否则→planner。
 - **prompts**：`prompts/stage3.py` 集中放 supervisor/searchAgent/codeAgent/verifier/final 的 system prompt + 各自 human 模板。
 - **提示词工具**：`tools/todo_tools.py`——`TodoWriteTool`（结构化输出计划载体，body no-op，supervisor 从 tool_call 事件读 args）/`TodoUpdateTool`（codeAgent 进度记录，closure 写 sink）/`merge_todo_updates`（把 update 合并回 todos，supervisor 与 codeAgent 共用）。
@@ -55,6 +58,18 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 **事件协议**（`core/agent.py:stream_workflow_events` 消费 `graph.stream(stream_mode=["updates","custom"])` 后再 yield 统一事件给 CLI）：
 - 节点/子 agent 内每步经 `get_stream_writer()` 发 `custom` 事件：`ai_message`/`tool_call`/`tool_result`（带 `node` 标签：planner/searchAgent/codeAgent/verifier）、`plan`、`handoff`、`search_results`、`code_summary`、`supervisor_summary`、`verdict`。
 - `final_answer`（含 `passed`）从 `updates` 流里 final 节点的 delta 取。
+
+### 2.4 Stage-4 分层记忆 + 上下文管理层（`graph/memory.py`）
+
+三层记忆全部由 **runtime 组装**，不作为工具暴露给 agent：
+
+1. **Rules 层**（`RULES_LAYER`，固定规则）。
+2. **Working memory**（当前任务状态：task/plan/todos/research_notes/handoffs/last_error/attempts…，随节点与 attempt 变化）。
+3. **History-summary store**（磁盘上的耐久层：`NOTEPAD.md` 耐久笔记 + `HISTORY_SUMMARY.md` 压缩历史，加上 in-state `context_summary` 与最近 3 条 `compression_events`）。
+
+- `build_layered_memory(state, node=...)` 把 state 快照成上述结构；`format_layered_memory_for_prompt` 渲染成 JSON，拼进 **planner / codeAgent / verifier** 的 HumanMessage（并各发一条 `memory` 事件）。长字段用 `_short_text` 截断、委派轨迹用 `_trim_handoffs` 只留最近 6 条，令 payload 有界——**这份有界 payload 也正是 monitor 用来权衡是否压缩的东西**。
+- `read_notepad` / `read_history_summary` / `write_history_summary` 均经 `resolve_in_workspace` sandbox；compressor 是 `HISTORY_SUMMARY.md` 的唯一写者。
+- **图拓扑/路由**：`planner→context_monitor→(超限→context_compressor)→verifier`；`verifier→context_monitor` 回环。`context_monitor_route`：passed→final；should_compress→context_compressor；否则→`context_next_node`。`context_compressor_route`→`context_next_node`。
 
 ## 3. 工具契约（详见各模块 docstring 与 registry 的 pydantic schema）
 
@@ -80,28 +95,34 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 - **supervisor 的 `work` 累加器 + 委派顺序保证**：`planner_node` 用一个就地可变的 `work` 字典累加 plan/todos/research_notes/sources/handoffs/code_summary；TodoWriteTool 从 tool_call **事件**拿到 args（原始 dict）即更新 `work`，随后同轮的 CallCodeAgentTool 闭包读 `work["todos"]` 时**已是本轮新计划**（而非 state 里的旧值）。这依赖 `react_steps` 是惰性生成器、由 planner 的 for 循环驱动：处理完 TodoWriteTool 的 tool_call 事件后，CallCodeAgentTool 的 execute 才发生。有确定性测试（stub 模型+stub sub-agent）钉死此顺序。
 - **planner 用 tool call 做结构化输出**：TodoWriteTool body 是 no-op；从 tool_call 事件读 args。模型没发 tool call 时不强制回退（supervisor 被 prompt 要求先发 TodoWriteTool）。
 - **verifier 的双重判定（抗演示造假的核心）**：`passed = LLM 判定 AND verification_commands 全部退出码 0`。LLM 只读审查（Read+Grep+NotepadRead，**不能改**），客观执行由 planner 给出的命令真跑（subprocess 收 exit code）决定。⚠️ **刻意偏离原始 spec**：spec 的 VERIFIER_PROMPT 提到 verifier 可「run safe shell checks / 搜网」，但那会破坏「verifier 只读」这条抗造假核心决策，且客观命令执行已覆盖 shell 校验——故 verifier **仍严格只读**，prompt 措辞与实际绑定工具对齐（只承诺 Read/Grep/NotepadRead）。
-- **NOTEPAD.md = 分层记忆的第一片**：codeAgent 用 NotepadAppend/Read 把「发现/决策/重要文件/阻塞/下一步」落到 workspace 内 `NOTEPAD.md`，跨 sub-agent 与未来上下文压缩存活；verifier 也拿到只读 NotepadRead。⚠️ **偏离/补齐 spec**：原始 spec 的 code_agent 代码只 bind `+TodoUpdateTool`，但其 prompt 却让模型用 Notepad 工具——若照字面模型会调不存在的工具报错。故**补齐实现 Notepad 工具并绑定**，令 prompt 自洽。更完整的「分层记忆快照 / session 上下文 / 压缩」仍延后：`agents/code_agent.py:_memory_snapshot` 是占位接口，当前只透传 research_notes/sources。
+- **NOTEPAD.md = 分层记忆的第一片**：codeAgent 用 NotepadAppend/Read 把「发现/决策/重要文件/阻塞/下一步」落到 workspace 内 `NOTEPAD.md`，跨 sub-agent 与未来上下文压缩存活；verifier 也拿到只读 NotepadRead。⚠️ **偏离/补齐 spec**：原始 spec 的 code_agent 代码只 bind `+TodoUpdateTool`，但其 prompt 却让模型用 Notepad 工具——若照字面模型会调不存在的工具报错。故**补齐实现 Notepad 工具并绑定**，令 prompt 自洽。（stage-4 已补齐）分层记忆快照 / session 上下文 / 压缩现由 `graph/memory.py` + context_monitor/compressor 实现，见 §2.4 与下条。
+- **分层记忆 + 上下文压缩（stage-4 核心）**：⚠️ **对原始 spec 的三处刻意偏离**：①**命名**——spec 抄自 MokioClaw（`mokioclaw`/`MOKIO_*`/`laoyuGraphState`），全部改回本项目 `Laoyuclaw`/`LaoyuGraphState`，env 用 `LAOYU_CONTEXT_TOKEN_LIMIT`。②**补 spec 的路由 bug**——spec 的 `context_monitor_route`/`context_compressor_route` 只看 passed/should_compress/next_node，**丢了 stage-3 的 max_attempts 封顶**；改由 verifier 把「用尽→final」写进 `context_next_node`，router 保持 dumb，封顶得以保留。③**架构诚实说明**——LaoyuClaw 刻意让图级 `messages` 很小（sub-agent 各跑本地 messages，只回写一条 `[planner]` 记录），故压缩器的真实价值是把增长的**状态字段**（research_notes/handoffs/summary）蒸馏进 `HISTORY_SUMMARY.md`，而非削减大消息流；monitor 按 spec 计 `messages + memory_payload`，在 400k 真实上限下压缩是**安全网而非常态热路径**（实测需调低上限才触发，见 §5）。
 - **验证命令执行上下文归 harness**（同 stage-2）：`verification_commands` 由 `_run_verification` 用 `cwd=workspace` 跑，命令**只能相对路径、不得 `cd`/绝对路径**；`_sanitize_command` 在边界剥掉开头绝对路径 `cd`，prompt + `PlanArgs` 亦写明。
 - **失败回环 + 修订**：verifier 失败把 `last_error`（含失败命令与 `recommended_next_instruction`）写回 state；supervisor 下轮据此修订并清空 `last_error`。`max_attempts`（CLI `--max-attempts`，默认 3）封顶。
 - **final 确定性优先 + LLM 润色**：先拼确定性报告（状态/计划/todos/验证结果/sources），再 LLM 润色；LLM 挂了回退报告。
 - **循环与渲染解耦**：节点/子 agent 只 `yield`/`writer(...)` 结构化事件，不打印；CLI 消费渲染。
 
-## 5. 现状（易变 · 最后核验 2026-07-01）
+## 5. 现状（易变 · 最后核验 2026-07-02）
 
 - **Stage-3 已落地并端到端跑通**。新增依赖 `tavily-python`。`pip install -e .` 后 `laoyuclaw "<task>" -w <ws> --max-attempts N`。
+- **Stage-4 分层记忆 + 上下文压缩已落地并端到端跑通**（2026-07-02，本会话 Claude 亲验；详见下方实测证据）。
 - **实测证据（2026-07-01，本会话 Claude 亲验）**：
   - 无 API 确定性单测（自造新输入）：①WebSearchTool 无 key 优雅降级；②Notepad append/read 往返（sandbox 内真写 NOTEPAD.md）；③`merge_todo_updates`（合法/非法 status/未知 id/保序）；④**supervisor 顺序+累加器**（stub 模型发 TodoWrite+CallCode，stub code-agent 断言看到的是本轮新 todos 而非旧 state；回传 merged todos/handoff/summary 正确）——全过。
   - 端到端真调用 API（`python -m Laoyuclaw`，任务 FizzBuzz）：supervisor→codeAgent（真建 fizzbuzz.py、真用 NotepadAppend 记录、TodoUpdate 标进度）→verifier（Grep+NotepadRead 只读审查 + 真跑断言命令）。**attempt 1 真失败**（环境无 `python`、命令 127）→ supervisor **真修订**（改用 `python3`）→ attempt 2 通过 → final。独立复验生成文件：`fizzbuzz(16)` 在 15 处为 `FizzBuzz`、n=1/3 泛化正确——**非硬编码**。这同时首次实测了**真实失败→修订**的 API 全链路。
   - 端到端真调用 API + **真 Tavily 检索**（任务「检索 Tavily API 并生成带来源 URL 的 tavily_facts.py」）：supervisor 发 TodoWriteTool→`CallSearchAgentTool`（handoff→searchAgent 跑 **2 次真 WebSearchTool**，返回真实 answer/results）→`CallCodeAgentTool`（codeAgent 用检索到的真实 URL 建文件 + TodoUpdate + NotepadAppend）→verifier（Grep/Read/NotepadRead 只读 + 真跑断言）→ attempt 1 通过。独立核验：生成文件里 3 个 URL **全部能在检索结果里溯源**（检索均发生在 FileWrite 之前），非模型臆造。
   - 图拓扑：`build_workflow()` 节点 = {planner, verifier, final}（无 actor），边含 verifier→planner 回环与 verifier→final。
+  - 图拓扑（stage-4）：`build_workflow()` 节点 = {planner, context_monitor, context_compressor, verifier, final}；planner→context_monitor→(超限→context_compressor)→verifier；verifier→context_monitor 回环；终点经 `context_next_node` 封顶。
+  - **Stage-4 实测（2026-07-02，本会话 Claude 亲验）**：10 条无 API 确定性单测（`tests/test_layered_memory.py`，自造新输入：_short_text 截断 / _trim_handoffs 保留最近 6 / build_layered_memory 三层 shape（sources 只留 title+url、handoffs 裁到 6）/ 两个路由表 / monitor stub / compressor stub 断言「模型摘要真落 HISTORY_SUMMARY.md + RemoveMessage 清窗 + 字段截断 + 事件 before/after」/ 回退摘要 / 拓扑）全过。**真 API 端到端**（task「建 hello.txt 内容 hello」，`LAOYU_CONTEXT_TOKEN_LIMIT=200` 强制触发）：monitor tokens=825>200→**真调 DeepSeek 压缩** 825→29、removed 1 msg、写 118B `HISTORY_SUMMARY.md`→verifier passed→final；独立核验 `hello.txt`==`hello`（真实现非硬编码）。
 - **环境**：langgraph / langchain-core / langchain-openai / typer / rich / tavily-python 0.7.26 / Python 3.12.3（venv 在 `.venv/`）。
 - git 尚未初始化。
 
 ## 6. 待办 / 下一步
 
 - searchAgent 真实联网路径**已实测通过**（见 §5，2026-07-01）。`TAVILY_API_KEY` 在远端 `~/.bashrc` 导出，非登录/非交互 ssh 不载入——跑需 `bash -ic` 或显式 source。
-- **分层记忆快照未做**：`_memory_snapshot` 目前只透传 research_notes/sources；session 上下文 / 压缩 / 跨 attempt 记忆待设计。
+- ~~分层记忆快照未做~~ **（2026-07-02 完成）**：三层 memory（`graph/memory.py`）+ context_monitor/compressor 已实现并实测（§2.4、§5）。后续可选：真实 400k 上限下压缩少见（图级 messages 小），如需常态压缩需让图累积更多消息或按状态字段体积触发；`HISTORY_SUMMARY.md` 目前每次覆写，可考虑增量/多轮归并。
 - pytest 固化上述手测（纯逻辑 + supervisor stub + 图拓扑；API 端到端可选/打标）。
 - 验证命令健壮性 Tier-2/3/4（同 stage-2 遗留）：区分「跑不起来(127/cd/pytest 2,5)」vs「断言失败」；verifier 交叉核对退出码与文件；抬高抽象让 planner 只声明验证意图、harness 编译成带正确 cwd 的命令。
 - 可选：token/用量统计；各 prompt 调优；stage-1 `stream_agent_events` 与 stage-2 prompt 常量是否标注 legacy 或清理。
+- **[stage-4 观察 · 2026-07-02] supervisor 工具路由 bug**：曾把「列目录 / find」这类文件系统操作误派给 searchAgent（它只有 WebSearchTool，不能跑 shell）——白烧一次 API。需在 PLANNER_PROMPT 讲清 searchAgent=联网检索、codeAgent=文件/shell，禁止把文件系统活派给 searchAgent。
+- **[stage-4 观察 · 2026-07-02] supervisor 过度重复核对**：一次任务里多条 handoff 是重复「ls/find 确认文件结构」，tool_call 偏高、效率低。可让 codeAgent 交付摘要更明确（建了哪些文件/路由），减少 supervisor 反复往返确认。
 ```

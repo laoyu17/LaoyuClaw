@@ -22,6 +22,8 @@ Event shapes (stage-1 / low level):
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -160,15 +162,24 @@ def stream_workflow_events(
 
     runtime = RuntimeState(workspace=ensure_workspace(workspace))
     app = build_workflow()
+    # Context budget: explicit arg-less default, overridable via env.
+    token_limit = int(os.environ.get("LAOYU_CONTEXT_TOKEN_LIMIT", 400_000))
     inputs: dict[str, Any] = {
         "task": task,
         "runtime": runtime,
         "messages": [],
+        "session_id": uuid.uuid4().hex[:12],
+        "session_turn": 0,
         "todos": [],
         "research_notes": "",
         "sources": [],
         "agent_handoffs": [],
         "code_agent_summary": "",
+        "context_token_limit": token_limit,
+        "context_should_compress": False,
+        "context_next_node": "verifier",
+        "compression_events": [],
+        "history_summary": "",
         "attempts": 0,
         "max_attempts": max_attempts,
         "model": model,
