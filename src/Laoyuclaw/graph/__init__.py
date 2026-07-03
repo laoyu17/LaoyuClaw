@@ -1,1 +1,1 @@
-"""LangGraph stage-2 workflow: planner -> actor -> verifier -> final."""
+"""LangGraph workflows and node compatibility exports for LaoyuClaw."""

@@ -14,7 +14,7 @@ from Laoyuclaw.core.session import (
     load_or_create_session,
     save_session,
 )
-from Laoyuclaw.graph import nodes
+from Laoyuclaw.graph import intent
 from Laoyuclaw.graph.workflow import build_entry_workflow
 
 
@@ -53,18 +53,18 @@ def test_session_roundtrip_and_context(tmp_path):
 
 def test_intent_router_low_confidence_defaults_workflow(monkeypatch, tmp_path):
     responses = ['{"route":"chat","reason":"maybe small talk","confidence":0.2}']
-    monkeypatch.setattr(nodes, "_model", lambda state, **kwargs: _QueueModel(responses))
+    monkeypatch.setattr(intent, "_model", lambda state, **kwargs: _QueueModel(responses))
 
-    out = nodes.intent_router_node({"task": "继续", "runtime": object()})
+    out = intent.intent_router_node({"task": "继续", "runtime": object()})
     assert out["intent_route"] == "workflow"
     assert out["intent_confidence"] == 0.2
 
 
 def test_intent_router_invalid_json_defaults_workflow(monkeypatch):
     responses = ["not json"]
-    monkeypatch.setattr(nodes, "_model", lambda state, **kwargs: _QueueModel(responses))
+    monkeypatch.setattr(intent, "_model", lambda state, **kwargs: _QueueModel(responses))
 
-    out = nodes.intent_router_node({"task": "hello", "runtime": object()})
+    out = intent.intent_router_node({"task": "hello", "runtime": object()})
     assert out["intent_route"] == "workflow"
     assert out["intent_confidence"] == 0.0
 
@@ -80,7 +80,7 @@ def test_stream_session_events_chat_branch_saves_turns(monkeypatch, tmp_path):
         '{"route":"chat","reason":"greeting","confidence":0.99}',
         "Hi. I am LaoyuClaw.",
     ]
-    monkeypatch.setattr(nodes, "_model", lambda state, **kwargs: _QueueModel(responses))
+    monkeypatch.setattr(intent, "_model", lambda state, **kwargs: _QueueModel(responses))
 
     events = list(
         stream_session_events(

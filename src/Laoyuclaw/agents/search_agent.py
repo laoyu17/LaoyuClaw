@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ..core.agent import react_steps
+from ..core.react import react_steps
 from ..prompts.stage3 import SEARCH_AGENT_PROMPT, SEARCH_AGENT_TEMPLATE
 from ..providers.deepseek_provider import DEFAULT_MODEL, create_model
 from ..tools.web_search_tool import build_web_search_tool

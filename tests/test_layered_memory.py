@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from Laoyuclaw.core.state import RuntimeState
-from Laoyuclaw.graph import memory, nodes
+from Laoyuclaw.graph import context, memory, nodes
 from Laoyuclaw.graph.workflow import build_workflow
 
 
@@ -128,16 +128,16 @@ class _StubModel:
 
 
 def test_context_monitor_flags_compression(tmp_path, monkeypatch):
-    monkeypatch.setattr(nodes, "_model", lambda state, **k: _StubModel(tokens=1000))
+    monkeypatch.setattr(context, "_model", lambda state, **k: _StubModel(tokens=1000))
     rt = RuntimeState(workspace=tmp_path)
     base = {"runtime": rt, "task": "t", "messages": [], "context_next_node": "verifier"}
 
-    over = nodes.context_monitor_node({**base, "context_token_limit": 10})
+    over = context.context_monitor_node({**base, "context_token_limit": 10})
     assert over["context_should_compress"] is True
     assert over["context_token_count"] == 1000
     assert over["context_next_node"] == "verifier"
 
-    under = nodes.context_monitor_node({**base, "context_token_limit": 10_000_000})
+    under = context.context_monitor_node({**base, "context_token_limit": 10_000_000})
     assert under["context_should_compress"] is False
 
 
@@ -150,7 +150,7 @@ def test_context_compressor_writes_history_and_resets_window(tmp_path, monkeypat
         }
     )
     monkeypatch.setattr(
-        nodes, "_model", lambda state, **k: _StubModel(content=payload, tokens=7)
+        context, "_model", lambda state, **k: _StubModel(content=payload, tokens=7)
     )
     rt = RuntimeState(workspace=tmp_path)
     state = {
@@ -163,7 +163,7 @@ def test_context_compressor_writes_history_and_resets_window(tmp_path, monkeypat
         "context_token_count": 999,
         "compression_events": [],
     }
-    out = nodes.context_compressor_node(state)
+    out = context.context_compressor_node(state)
 
     # model summary routed through to disk + state (not a hardcoded constant)
     hist = (tmp_path / memory.HISTORY_SUMMARY_FILE).read_text(encoding="utf-8")
@@ -188,7 +188,7 @@ def test_context_compressor_writes_history_and_resets_window(tmp_path, monkeypat
 
 def test_compressor_falls_back_when_model_returns_no_summary(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        nodes, "_model", lambda state, **k: _StubModel(content="not json", tokens=3)
+        context, "_model", lambda state, **k: _StubModel(content="not json", tokens=3)
     )
     rt = RuntimeState(workspace=tmp_path)
     state = {
@@ -198,7 +198,7 @@ def test_compressor_falls_back_when_model_returns_no_summary(tmp_path, monkeypat
         "messages": [],
         "todos": [{"id": "t1", "content": "write code", "status": "pending", "note": ""}],
     }
-    out = nodes.context_compressor_node(state)
+    out = context.context_compressor_node(state)
     # deterministic fallback still captures the task so work can resume
     assert "build fizzbuzz" in out["history_summary"]
     assert "plan-A" in out["history_summary"]

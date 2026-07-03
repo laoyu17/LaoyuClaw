@@ -9,7 +9,7 @@
 
 演进为六个阶段，代码里多条路径共存：
 
-- **Stage-1（单环 ReAct）**：`core/agent.py:stream_agent_events`。最小的 think→act→observe 单循环，保留作简单一次性模式与底层复用。
+- **Stage-1（单环 ReAct）**：`core/single_agent.py:stream_agent_events`。最小的 think→act→observe 单循环，保留作简单一次性模式与底层复用；`core/agent.py` 继续兼容导出。
 - **Stage-2（plan/act/verify 图）**：LangGraph 编排的 planner→actor→verifier→final，带失败回环。已被 stage-3 取代（actor 节点并入 supervisor 委派），其 prompt 常量保留在 `prompts/stage2.py` 作参考/stage-1 复用。
 - **Stage-3（supervisor 多 agent）**：planner 升级为 **supervisor**，节点内经工具委派两个专家 sub-agent（searchAgent / codeAgent），不再有独立 actor 节点。**当前 CLI 默认走 stage-3**。
 - **Stage-4（上下文管理外壳）**：在 stage-3 循环外包一层 `context_monitor` → `context_compressor`：每次 planner/verifier 跳转先过 monitor 估算 token 足迹（messages + 分层 memory），超限则先压缩再继续。**`build_workflow()` 现默认含此外壳**。
@@ -22,11 +22,11 @@
 
 | 层 | 模块 | 职责 |
 |----|------|------|
-| CLI | `cli/app.py` + `cli/tui/` | typer 入口 + `rich` 一次性工作流渲染；`--tui` 进入 Textual 多轮界面（Plan 面板 / 事件流 / 输入框 / 审批弹窗） |
+| CLI | `cli/app.py` + `cli/rich_renderer.py` + `cli/tui/` | typer 入口 + `rich` 一次性工作流渲染；`--tui` 进入 Textual 多轮界面（Plan 面板 / 事件流 / 输入框 / 审批弹窗） |
 | Provider | `providers/deepseek_provider.py` | `create_model()` 工厂，返回配置好的 `ChatOpenAI`（DeepSeek 兼容端点，思考模式默认开） |
 | Tools | `tools/registry.py` + `file_tools.py`/`grep_tool.py`/`bash_tool.py` | 工具实现 + `build_tools(state)`（全量）/ `build_read_only_tools(state)`（只读子集：Read+Grep+NotepadRead） |
 | Core | `core/state.py`/`core/paths.py` | `RuntimeState`（携带 workspace + stage-5 的 approval/checkpoint/trace 配置，`create_runtime` 工厂）+ 路径 sandbox 校验 |
-| ReAct 原语 | `core/agent.py:react_steps` | 可复用的 think/act/observe 生成器：invoke→yield 事件→跑工具→回灌 ToolMessage；**就地改** `messages`。supervisor 节点、两个 sub-agent、verifier 节点都建在它上面 |
+| ReAct 原语 | `core/react.py:react_steps` | 可复用的 think/act/observe 生成器：invoke→yield 事件→跑工具→回灌 ToolMessage；**就地改** `messages`。supervisor 节点、两个 sub-agent、verifier 节点都建在它上面；`core/agent.py` 仅保留兼容导出 |
 
 ### 2.2 Stage-3 图（`graph/`）
 
@@ -38,11 +38,11 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 
 | 节点 | 模块 | 职责 |
 |------|------|------|
-| planner (supervisor) | `graph/nodes.py:planner_node` | `bind_tools([TodoWriteTool, CallSearchAgentTool, CallCodeAgentTool])`，跑 `react_steps`（≤`SUPERVISOR_MAX_LOOPS`）：先发 TodoWriteTool 发布计划（其 args 即计划，从 tool_call 事件读出），再按需委派 search/code sub-agent。失败重来时用 `last_error` 修订（`SUPERVISE_REVISE_TEMPLATE`） |
-| verifier | `graph/nodes.py:verifier_node` | 只读 agent（Read+Grep+**NotepadRead**）独立审查 + **另外真跑** `verification_commands`（subprocess 收退出码）。`passed = LLM 判定 AND 所有命令退出码 0` |
-| final | `graph/nodes.py:final_node` | 把结构化结果（含 sources）拼成确定性报告，再用 `FINAL_PROMPT` 让 LLM 润色成散文；LLM 失败则回退确定性报告 |
-| context_monitor | `graph/nodes.py:context_monitor_node` | 估算 `messages + 分层 memory` 的 token（`get_num_tokens_from_messages`，异常回退 `len//4`），`should_compress = tokens > context_token_limit`（默认 400k，env `LAOYU_CONTEXT_TOKEN_LIMIT` 覆盖）。**不自判 max_attempts**——终点由上游写入的 `context_next_node` 决定 |
-| context_compressor | `graph/nodes.py:context_compressor_node` | 用 LLM 把 messages+memory 蒸馏成 JSON 摘要，`RemoveMessage(REMOVE_ALL_MESSAGES)` 清空消息窗口 + 一条 `AIMessage(summary)` 起新，落 `HISTORY_SUMMARY.md`，并截断 research_notes/handoffs/code_summary；LLM/JSON 失败回退确定性摘要 |
+| planner (supervisor) | `graph/supervisor.py:planner_node` | `bind_tools([TodoWriteTool, CallSearchAgentTool, CallCodeAgentTool])`，跑 `react_steps`（≤`SUPERVISOR_MAX_LOOPS`）：先发 TodoWriteTool 发布计划（其 args 即计划，从 tool_call 事件读出），再按需委派 search/code sub-agent。失败重来时用 `last_error` 修订（`SUPERVISE_REVISE_TEMPLATE`） |
+| verifier | `graph/verifier.py:verifier_node` | 只读 agent（Read+Grep+**NotepadRead**）独立审查 + **另外真跑** `verification_commands`（subprocess 收退出码）。`passed = LLM 判定 AND 所有命令退出码 0` |
+| final | `graph/final.py:final_node` | 把结构化结果（含 sources）拼成确定性报告，再用 `FINAL_PROMPT` 让 LLM 润色成散文；LLM 失败则回退确定性报告 |
+| context_monitor | `graph/context.py:context_monitor_node` | 估算 `messages + 分层 memory` 的 token（`get_num_tokens_from_messages`，异常回退 `len//4`），`should_compress = tokens > context_token_limit`（默认 400k，env `LAOYU_CONTEXT_TOKEN_LIMIT` 覆盖）。**不自判 max_attempts**——终点由上游写入的 `context_next_node` 决定 |
+| context_compressor | `graph/context.py:context_compressor_node` | 用 LLM 把 messages+memory 蒸馏成 JSON 摘要，`RemoveMessage(REMOVE_ALL_MESSAGES)` 清空消息窗口 + 一条 `AIMessage(summary)` 起新，落 `HISTORY_SUMMARY.md`，并截断 research_notes/handoffs/code_summary；LLM/JSON 失败回退确定性摘要 |
 
 ### 2.3 专家 sub-agent（`agents/`，被 supervisor 用工具委派）
 
@@ -51,13 +51,13 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 | searchAgent | `agents/search_agent.py:run_search_agent` | 只 `bind_tools([WebSearchTool])`，跑 `react_steps`（≤4 环）做联网检索，收集 queries/sources/answers，返回精炼研究摘要 + source URLs。**不写文件/不产代码** |
 | codeAgent | `agents/code_agent.py:run_code_agent` | `build_tools(runtime)+TodoUpdateTool+Notepad(Append/Read)`，跑 `react_steps`（≤10 环）实现 supervisor 的指令；显式标 todo 进度、把持久要点写进 NOTEPAD.md，返回合并后的 todos + 摘要 |
 
-- **委派工具**：`CallSearchAgentTool`/`CallCodeAgentTool`（schema `CallAgentArgs.instruction`）在 `graph/nodes.py` 内以闭包构造，闭进 `state`/`writer`/共享 `work` 累加器；工具体真跑 sub-agent，把结果写进 `work` 并回一段摘要给 supervisor 模型。
+- **委派工具**：`CallSearchAgentTool`/`CallCodeAgentTool`（schema `CallAgentArgs.instruction`）在 `graph/supervisor.py` 内以闭包构造，闭进 `state`/`writer`/共享 `work` 累加器；工具体真跑 sub-agent，把结果写进 `work` 并回一段摘要给 supervisor 模型。
 - **状态**：`graph/state.py:LaoyuGraphState`（`TypedDict, total=False`）。stage-3 新增 `research_notes: str`、`sources: list[SourceItem]`、`agent_handoffs: list[AgentHandoff]`、`code_agent_summary: str`。stage-4 新增 `session_id/session_turn`、`verifier_summary`、`context_summary/context_token_count/context_token_limit/context_should_compress/context_next_node`、`compression_events: list[CompressionEvent]`、`memory_snapshot: LayeredMemory`、`history_summary`。stage-6 新增 `session_context`、`intent_route/intent_reason/intent_confidence`、`chat_response`。只有 `messages` 用 `add_messages` reducer 合并，其余键被节点返回值覆盖。`TodoItem/SourceItem/AgentHandoff/VerificationResult/VerificationCheck` 都定义在同文件。
-- **路由**：`graph/nodes.py:verifier_route` —— `passed`→final；`attempts>=max_attempts`→final；否则→planner。
+- **兼容导出**：`graph/nodes.py` 现在是 façade，继续导出旧 node/route 名称，实际实现分散在 `intent/supervisor/context/verifier/final`。
 - **prompts**：`prompts/stage3.py` 集中放 supervisor/searchAgent/codeAgent/verifier/final 的 system prompt + 各自 human 模板。
 - **提示词工具**：`tools/todo_tools.py`——`TodoWriteTool`（结构化输出计划载体，body no-op，supervisor 从 tool_call 事件读 args）/`TodoUpdateTool`（codeAgent 进度记录，closure 写 sink）/`merge_todo_updates`（把 update 合并回 todos，supervisor 与 codeAgent 共用）。
 
-**事件协议**（`core/agent.py:stream_workflow_events` 消费 `graph.stream(stream_mode=["updates","custom"])` 后再 yield 统一事件给 CLI）：
+**事件协议**（`core/workflow_runner.py:stream_workflow_events` 消费 `graph.stream(stream_mode=["updates","custom"])` 后再 yield 统一事件给 CLI）：
 - 节点/子 agent 内每步经 `get_stream_writer()` 发 `custom` 事件：`ai_message`/`tool_call`/`tool_result`（带 `node` 标签：planner/searchAgent/codeAgent/verifier）、`plan`、`handoff`、`search_results`、`code_summary`、`supervisor_summary`、`verdict`。
 - `final_answer`（含 `passed`）从 `updates` 流里 final 节点的 delta 取。
 - stage-6 `stream_session_events()` 额外 yield `session`、`intent_route`、`session_saved`；chat 分支直接 yield `final_answer(route=chat)`，workflow 分支原样透传 `stream_workflow_events()` 事件。
@@ -76,7 +76,7 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 
 ### 2.5 Stage-5 治理与可观测外壳（approval + checkpoint + trace）
 
-在图入口 `core/agent.py:stream_workflow_events` 外包三层横切能力，配置经 `RuntimeState` 透传（`create_runtime` 工厂）。⚠️ 集成点选 `stream_workflow_events`（CLI 实际走的图路径），非 spec 字面的 stage-1 `stream_agent_events`。
+在图入口 `core/workflow_runner.py:stream_workflow_events` 外包三层横切能力，配置经 `RuntimeState` 透传（`create_runtime` 工厂）。⚠️ 集成点选 `stream_workflow_events`（CLI 实际走的图路径），非 spec 字面的 stage-1 `stream_agent_events`。
 
 - **Human approval**（`core/approval.py`）：`classify_command_risk` 用正则在命令边界（行首 / `&&` / `||` / `;`）匹配风险动词（pip/uv/npm/pnpm/yarn/curl/wget/uvicorn/http.server），`BashTool` 执行前咨询，按 `approval_mode`：`auto` 放行（标记需审批）/ `deny` 拒跑 / `inline` 调 `approval_handler` 等人工决策（CLI 接 `terminal_approval_handler`）。⚠️ **偏离 spec**：BashTool 返回值保持**字符串**（模型契约不变），审批结果经 `approval` **流事件**（`get_stream_writer`，同节点机制）外溢给 trace/checkpoint，而非把 tool 返回改成 dict。
 - **Checkpoint**（`core/checkpoint.py`）：每次节点切换（light）或每关键事件（strict）把快照写到 `<ws>/.laoyuclaw/checkpoints/`：`checkpoint.json`（可恢复状态摘要）+ `RECOVERY.md`（人读 + 恢复命令）+ `workspace_git/`（**独立 git-dir** 快照工作区，不往被建项目里塞 `.git`，排除 `.laoyuclaw/`）；strict 另存 `state.json` + `events.jsonl`。模式 light|strict|off。
@@ -86,11 +86,11 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 
 ### 2.6 Stage-6 多轮入口、Session 与 Textual TUI
 
-- **入口图**（`graph/workflow.py:build_entry_workflow`）：`START → intent_router → (chat_responder | END)`。`intent_router_node` 用 `INTENT_ROUTER_PROMPT` 让 LLM 返回 JSON：`route=chat|workflow`、reason、confidence；JSON 无效、route 非法或 confidence < 0.55 一律默认 workflow。`intent_route_fn` 只看 state，chat 进入 `chat_responder_node`，workflow 映射到 END，交回 `stream_session_events()` 继续跑主 `build_workflow()`。
+- **入口图**（`graph/workflow.py:build_entry_workflow`）：`START → intent_router → (chat_responder | END)`。`graph/intent.py:intent_router_node` 用 `INTENT_ROUTER_PROMPT` 让 LLM 返回 JSON：`route=chat|workflow`、reason、confidence；JSON 无效、route 非法或 confidence < 0.55 一律默认 workflow。`intent_route_fn` 只看 state，chat 进入 `chat_responder_node`，workflow 映射到 END，交回 `stream_session_events()` 继续跑主 `build_workflow()`。
 - **聊天分支**：`chat_responder_node` 不绑定任何工具，只用 `CHAT_RESPONDER_PROMPT` 直接回复；prompt 明确禁止声称读文件、跑命令、搜网或检查 workspace。若用户问需要工具/项目上下文的事，应交给 workflow route。
 - **Session 存储**（`core/session.py`）：workspace 下 `.laoyuclaw/session/session.json` 保存 `session_id`、递增 `turn_index`、最近 turns；`SESSION_SUMMARY.md` 是人读摘要。`build_session_context()` 组装 session_id/turn、最近 30 个 workspace 文件（排除 `.git/.laoyuclaw/.venv` 等）、最近 10 条对话摘要，总长上限 7000 字符；单条 turn 内容上限 4000 字符。
-- **多轮流入口**（`core/agent.py:stream_session_events`）：先加载/创建 session，记录 user turn 并落盘，再构建 `session_context` 跑入口图。chat 分支追加 assistant turn 后结束；workflow 分支把 `session_id/session_turn/session_context` 传入 `stream_workflow_events()`，主工作流通过 `graph/memory.py` 的 working memory 看到多轮摘要，完成后记录 assistant turn。
-- **TUI**（`cli/tui/app.py`）：`LaoyuClawTuiApp` 后台线程运行 `stream_session_events()`，用 `AgentEventMessage` 把事件送回 UI 线程；Plan 面板消费 `plan/plan_snapshot`，事件流消费 tool/handoff/checkpoint/approval/final 等事件，输入框每次提交就是一个新的 session turn。`cli/tui/approval.py` 用 `ApprovalGate` + `ApprovalModal` 把 BashTool 的同步审批挂到 Textual 弹窗；`cli/tui/logo.py` 用 Rich Text 渲染启动 ASCII logo。
+- **多轮流入口**（`core/session_runner.py:stream_session_events`）：先加载/创建 session，记录 user turn 并落盘，再构建 `session_context` 跑入口图。chat 分支追加 assistant turn 后结束；workflow 分支把 `session_id/session_turn/session_context` 传入 `stream_workflow_events()`，主工作流通过 `graph/memory.py` 的 working memory 看到多轮摘要，完成后记录 assistant turn。
+- **TUI**（`cli/tui/app.py`）：`LaoyuClawTuiApp` 后台线程运行 `stream_session_events()`，用 `AgentEventMessage` 把事件送回 UI 线程；Plan 面板消费 `plan/plan_snapshot`，事件流消费 tool/handoff/checkpoint/approval/final 等事件，输入框每次提交就是一个新的 session turn。`cli/tui/event_renderer.py` 负责事件格式化，`cli/tui/approval.py` 用 `ApprovalGate` + `ApprovalModal` 把 BashTool 的同步审批挂到 Textual 弹窗；`cli/tui/logo.py` 用 Rich Text 渲染启动 ASCII logo。
 
 ## 3. 工具契约（详见各模块 docstring 与 registry 的 pydantic schema）
 
@@ -126,6 +126,7 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 - **stage-6 入口图不直接嵌入主图**：workflow route 在 entry graph 中映射到 END，由 `stream_session_events()` 再调用主 `stream_workflow_events()`。这样 chat 分支可轻量返回，workflow 分支仍完整复用 stage-5 的 approval/checkpoint/trace 外壳，避免把两个图的 checkpoint/trace 生命周期混在一起。
 - **session_context 进入分层 memory，而不是作为工具**：session 上下文由 runtime 构造并作为只读 state 字段注入，`build_layered_memory()` 把它放进 working memory；agent 不能写 session，只能通过最终事件由 harness 追加 turn。这样多轮摘要可被 planner/code/verifier 看到，同时避免模型直接改 session 文件。
 - **TUI 审批保持 BashTool 契约**：Textual 弹窗只实现 `approval_handler`，返回 `ApprovalDecision`；BashTool 仍返回字符串，审批结果仍经 `approval` 流事件外溢，和 Rich CLI / trace / checkpoint 共用同一协议。
+- **2026-07-03 保守整理重构**：大文件只做职责拆分，不改外部行为。`graph/nodes.py` 与 `core/agent.py` 保留兼容 façade；实际实现移动到 focused modules。CLI/TUI 渲染 helper 独立出来，runner、事件协议、session 文件格式、工具 schema、prompt 语义均保持不变。
 
 ## 5. 现状（易变 · 最后核验 2026-07-03）
 
@@ -133,6 +134,7 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 - **Stage-4 分层记忆 + 上下文压缩已落地并端到端跑通**（2026-07-02，本会话 Claude 亲验；详见下方实测证据）。
 - **Stage-5 approval + checkpoint + trace 已落地并端到端跑通**（2026-07-02，本会话 Claude 亲验）。证据：52 条无 API 单测全过（10 memory + 32 approval + 10 checkpoint/trace；approval 用**真副作用**断言——deny 模式下 `wget --help ; touch RAN_MARKER` 真不生成 RAN_MARKER，证明确实拦截而非贴标签；`echo pip install` / `pipx` 不误报）。**真 API 端到端**（hello 任务，approval=auto/checkpoint=light/trace=on）：跑完 `checkpoint.json`（status=finished@final、git 快照 8b1df56、attempts=1）+ `RECOVERY.md` + `traces/*/trace.json`（node_visits={planner, context_monitor×2, verifier, final}、tool_calls=9、checkpoints=7、dur≈22s）+ `timeline.md` 全部生成；**workspace 内无 `.git`**（独立 git-dir 确认非侵入）；`hello.txt` 内容为 hello（含换行）；`CheckpointManager.load` + `_merge_resume` 粗粒度恢复出 task/attempts/todos。
 - **Stage-6 intent router + session + Textual TUI 已落地（2026-07-03，本会话 Codex 实测）**。新增依赖 `textual>=0.86`，本机 `.venv` 实装 `textual 8.2.8`。无 API 单测扩到 58 条并全过：新增覆盖 session.json/SESSION_SUMMARY.md 往返、workspace 最近文件进入 session_context、intent router 低置信/非法 JSON 默认 workflow、entry graph 拓扑、chat 分支 `stream_session_events()` 真实写 user+assistant turn、TUI 模块导入。
+- **代码整理重构已完成（2026-07-03，本会话 Codex 实测）**：`graph/nodes.py`/`core/agent.py` 已瘦身为兼容 façade，Graph/Core/CLI/TUI 的实际实现按职责拆分；新增 façade import 测试，锁住旧路径兼容。
 - **实测证据（2026-07-01，本会话 Claude 亲验）**：
   - 无 API 确定性单测（自造新输入）：①WebSearchTool 无 key 优雅降级；②Notepad append/read 往返（sandbox 内真写 NOTEPAD.md）；③`merge_todo_updates`（合法/非法 status/未知 id/保序）；④**supervisor 顺序+累加器**（stub 模型发 TodoWrite+CallCode，stub code-agent 断言看到的是本轮新 todos 而非旧 state；回传 merged todos/handoff/summary 正确）——全过。
   - 端到端真调用 API（`python -m Laoyuclaw`，任务 FizzBuzz）：supervisor→codeAgent（真建 fizzbuzz.py、真用 NotepadAppend 记录、TodoUpdate 标进度）→verifier（Grep+NotepadRead 只读审查 + 真跑断言命令）。**attempt 1 真失败**（环境无 `python`、命令 127）→ supervisor **真修订**（改用 `python3`）→ attempt 2 通过 → final。独立复验生成文件：`fizzbuzz(16)` 在 15 处为 `FizzBuzz`、n=1/3 泛化正确——**非硬编码**。这同时首次实测了**真实失败→修订**的 API 全链路。
