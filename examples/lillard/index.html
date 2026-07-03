@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>达米安·利拉德 | Damian Lillard - NBA超级巨星</title>
+    <style>
+        /* ===== CSS Reset & Base ===== */
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        html { scroll-behavior: smooth; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+            background: #0a0a0a;
+            color: #e8e8e8;
+            line-height: 1.7;
+            overflow-x: hidden;
+        }
+        a { color: inherit; text-decoration: none; }
+
+        /* ===== Color Variables (Trail Blazers Red/Black) ===== */
+        :root {
+            --primary: #E03A3E;
+            --primary-dark: #B02C30;
+            --accent: #F5A623;
+            --bg-dark: #0a0a0a;
+            --bg-card: #1a1a2e;
+            --bg-card-alt: #16162a;
+            --text-primary: #f0f0f0;
+            --text-secondary: #b0b0b0;
+            --text-muted: #777;
+            --border-color: #2a2a3e;
+            --gradient-hero: linear-gradient(135deg, #0a0a0a 0%, #1a0a0a 40%, #2a0a0a 70%, #0a0a0a 100%);
+            --glow-red: 0 0 30px rgba(224, 58, 62, 0.3);
+        }
+
+        /* ===== Navigation ===== */
+        nav {
+            position: fixed; top: 0; left: 0; width: 100%; z-index: 1000;
+            background: rgba(10, 10, 10, 0.92);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-bottom: 1px solid rgba(224, 58, 62, 0.2);
+            padding: 0 2rem;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 60px;
+        }
+        nav .nav-inner {
+            width: 100%; max-width: 1200px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        nav .logo {
+            font-size: 1.2rem; font-weight: 800;
+            color: var(--primary);
+            letter-spacing: 1px;
+        }
+        nav .logo span { color: var(--text-primary); }
+        nav ul {
+            list-style: none;
+            display: flex;
+            gap: 1.8rem;
+        }
+        nav ul li a {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            transition: color 0.3s ease, transform 0.2s ease;
+            letter-spacing: 0.5px;
+            position: relative;
+        }
+        nav ul li a::after {
+            content: '';
+            position: absolute; bottom: -4px; left: 0;
+            width: 0; height: 2px;
+            background: var(--primary);
+            transition: width 0.3s ease;
+        }
+        nav ul li a:hover { color: var(--text-primary); }
+        nav ul li a:hover::after { width: 100%; }
+
+        /* ===== Hero Section ===== */
+        .hero {
+            min-height: 100vh;
+            background: var(--gradient-hero);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 80px 2rem 60px;
+            position: relative;
+            overflow: hidden;
+        }
+        .hero::before {
+            content: '';
+            position: absolute;
+            top: -50%; left: -50%;
+            width: 200%; height: 200%;
+            background: radial-gradient(circle at 50% 50%, rgba(224,58,62,0.08) 0%, transparent 60%);
+            animation: heroGlow 8s ease-in-out infinite alternate;
+        }
+        .hero::after {
+            content: '';
+            position: absolute;
+            bottom: 0; left: 0; width: 100%; height: 4px;
+            background: linear-gradient(90deg, transparent, var(--primary), transparent);
+        }
+        @keyframes heroGlow {
+            0% { transform: translate(0, 0) scale(1); }
+            100% { transform: translate(10%, 10%) scale(1.1); }
+        }
+
+        .hero-content {
+            position: relative;
+            z-index: 2;
+            max-width: 900px;
+        }
+        .hero h1 {
+            font-size: 4.2rem;
+            font-weight: 900;
+            letter-spacing: 2px;
+            background: linear-gradient(135deg, #fff 0%, var(--primary) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            margin-bottom: 0.5rem;
+            animation: fadeInUp 1s ease-out;
+        }
+        .hero .subtitle {
+            font-size: 1.5rem;
+            color: var(--text-secondary);
+            margin-bottom: 1.5rem;
+            letter-spacing: 3px;
+            animation: fadeInUp 1s ease-out 0.2s backwards;
+        }
+        .hero .dame-badge {
+            display: inline-block;
+            margin-top: 1rem;
+            padding: 0.5rem 2rem;
+            border: 2px solid var(--primary);
+            border-radius: 50px;
+            font-size: 1rem;
+            color: var(--primary);
+            font-weight: 700;
+            letter-spacing: 2px;
+            animation: fadeInUp 1s ease-out 0.4s backwards;
+            transition: all 0.3s ease;
+        }
+        .hero .dame-badge:hover {
+            background: var(--primary);
+            color: #fff;
+            box-shadow: var(--glow-red);
+        }
+        .hero .scroll-indicator {
+            margin-top: 3rem;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            animation: bounce 2s infinite;
+        }
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(8px); }
+        }
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* ===== Section Common ===== */
+        section {
+            padding: 5rem 2rem;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        .section-title {
+            text-align: center;
+            font-size: 2.2rem;
+            font-weight: 800;
+            margin-bottom: 3rem;
+            position: relative;
+            display: inline-block;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+        .section-title::after {
+            content: '';
+            display: block;
+            width: 60px;
+            height: 4px;
+            background: var(--primary);
+            margin: 0.8rem auto 0;
+            border-radius: 2px;
+        }
+
+        /* ===== Info Cards ===== */
+        .info-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 1.5rem;
+        }
+        .info-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 1.8rem 1.5rem;
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+        .info-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 30px rgba(224, 58, 62, 0.15);
+        }
+        .info-card .label {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: var(--primary);
+            font-weight: 700;
+            margin-bottom: 0.4rem;
+        }
+        .info-card .value {
+            font-size: 1rem;
+            color: var(--text-primary);
+            font-weight: 500;
+        }
+        .info-card .highlight {
+            color: var(--accent);
+        }
+
+        /* ===== Timeline Career ===== */
+        .career-timeline {
+            position: relative;
+            padding-left: 2.5rem;
+        }
+        .career-timeline::before {
+            content: '';
+            position: absolute;
+            left: 8px;
+            top: 0;
+            bottom: 0;
+            width: 3px;
+            background: linear-gradient(to bottom, var(--primary), rgba(224,58,62,0.2));
+            border-radius: 2px;
+        }
+        .career-item {
+            position: relative;
+            margin-bottom: 2.5rem;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 1.8rem 2rem;
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+        .career-item:hover {
+            transform: translateX(6px);
+            box-shadow: 0 8px 30px rgba(224, 58, 62, 0.1);
+        }
+        .career-item::before {
+            content: '';
+            position: absolute;
+            left: -2.1rem;
+            top: 2rem;
+            width: 14px;
+            height: 14px;
+            background: var(--primary);
+            border-radius: 50%;
+            border: 3px solid var(--bg-dark);
+            box-shadow: 0 0 0 3px var(--primary);
+        }
+        .career-item .year {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--primary);
+            letter-spacing: 1px;
+            margin-bottom: 0.3rem;
+        }
+        .career-item h3 {
+            font-size: 1.2rem;
+            margin-bottom: 0.6rem;
+            color: var(--text-primary);
+        }
+        .career-item p {
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+        }
+
+        /* ===== Classic Moments ===== */
+        .moments-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 1.5rem;
+            margin-top: 2rem;
+        }
+        .moment-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem 1.5rem;
+            text-align: center;
+            transition: all 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        .moment-card::before {
+            content: '';
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 4px;
+            background: linear-gradient(90deg, var(--primary), var(--accent));
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+        .moment-card:hover::before { opacity: 1; }
+        .moment-card:hover {
+            transform: translateY(-6px);
+            box-shadow: 0 12px 40px rgba(224, 58, 62, 0.2);
+        }
+        .moment-card .icon {
+            font-size: 2.5rem;
+            margin-bottom: 0.8rem;
+        }
+        .moment-card h4 {
+            font-size: 1.1rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+        .moment-card p {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+        }
+
+        /* ===== Honors Table ===== */
+        .honors-wrapper {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            overflow: hidden;
+        }
+        .honors-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .honors-table th {
+            background: rgba(224, 58, 62, 0.15);
+            color: var(--primary);
+            font-weight: 700;
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            padding: 1.2rem 1.5rem;
+            text-align: left;
+            border-bottom: 2px solid var(--border-color);
+        }
+        .honors-table td {
+            padding: 1rem 1.5rem;
+            border-bottom: 1px solid var(--border-color);
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+        }
+        .honors-table tr:last-child td { border-bottom: none; }
+        .honors-table tr:hover td {
+            background: rgba(224, 58, 62, 0.05);
+        }
+        .honors-table .honor-category {
+            color: var(--text-primary);
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        /* ===== Skills ===== */
+        .skills-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+        }
+        .skill-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem 1.8rem;
+            transition: all 0.3s ease;
+        }
+        .skill-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 30px rgba(224, 58, 62, 0.12);
+        }
+        .skill-card .skill-icon {
+            font-size: 2rem;
+            margin-bottom: 0.8rem;
+        }
+        .skill-card h4 {
+            font-size: 1.1rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+        .skill-card p {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+        }
+        .skill-bar {
+            margin-top: 1rem;
+            height: 6px;
+            background: #2a2a3e;
+            border-radius: 3px;
+            overflow: hidden;
+        }
+        .skill-bar-fill {
+            height: 100%;
+            border-radius: 3px;
+            background: linear-gradient(90deg, var(--primary), var(--accent));
+            width: 0;
+            transition: width 1.5s ease;
+        }
+
+        /* ===== Off Court ===== */
+        .offcourt-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 1.5rem;
+        }
+        .offcourt-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem 1.5rem;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+        .offcourt-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 30px rgba(224, 58, 62, 0.12);
+        }
+        .offcourt-card .off-icon {
+            font-size: 2.5rem;
+            margin-bottom: 0.8rem;
+        }
+        .offcourt-card h4 {
+            font-size: 1.1rem;
+            color: var(--text-primary);
+            margin-bottom: 0.5rem;
+        }
+        .offcourt-card p {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+        }
+
+        /* ===== Stats Bar ===== */
+        .stats-bar {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 2rem;
+            margin-top: 2rem;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 1rem;
+            text-align: center;
+        }
+        .stat-item .stat-number {
+            font-size: 2rem;
+            font-weight: 900;
+            color: var(--primary);
+            display: block;
+        }
+        .stat-item .stat-label {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-top: 0.2rem;
+        }
+
+        /* ===== Footer ===== */
+        footer {
+            background: #050505;
+            border-top: 1px solid var(--border-color);
+            padding: 3rem 2rem;
+            text-align: center;
+            margin-top: 2rem;
+        }
+        footer .footer-content {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        footer p {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            margin-bottom: 0.5rem;
+        }
+        footer .footer-links {
+            display: flex;
+            justify-content: center;
+            gap: 2rem;
+            margin-top: 1rem;
+            flex-wrap: wrap;
+        }
+        footer .footer-links a {
+            color: var(--text-secondary);
+            font-size: 0.8rem;
+            transition: color 0.3s ease;
+        }
+        footer .footer-links a:hover { color: var(--primary); }
+
+        /* ===== Back to Top ===== */
+        .back-to-top {
+            position: fixed;
+            bottom: 2rem;
+            right: 2rem;
+            width: 44px;
+            height: 44px;
+            background: var(--primary);
+            color: #fff;
+            border: none;
+            border-radius: 50%;
+            font-size: 1.2rem;
+            cursor: pointer;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 999;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(224, 58, 62, 0.4);
+        }
+        .back-to-top:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(224, 58, 62, 0.6);
+        }
+
+        /* ===== Responsive ===== */
+        @media (max-width: 768px) {
+            nav { padding: 0 1rem; }
+            nav ul { gap: 0.8rem; }
+            nav ul li a { font-size: 0.75rem; }
+            nav .logo { font-size: 1rem; }
+            .hero h1 { font-size: 2.5rem; }
+            .hero .subtitle { font-size: 1.1rem; }
+            section { padding: 3rem 1.2rem; }
+            .section-title { font-size: 1.6rem; }
+            .honors-table th, .honors-table td { padding: 0.8rem 0.8rem; font-size: 0.8rem; }
+            .honors-table .honor-category { white-space: normal; }
+            .career-item { padding: 1.2rem 1.2rem; }
+            .stats-bar { grid-template-columns: repeat(2, 1fr); }
+            .info-grid { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 480px) {
+            .hero h1 { font-size: 1.8rem; }
+            .hero .subtitle { font-size: 0.95rem; }
+            nav ul { gap: 0.5rem; }
+            nav ul li a { font-size: 0.65rem; }
+            .moments-grid { grid-template-columns: 1fr; }
+            .skills-grid { grid-template-columns: 1fr; }
+        }
+
+        /* ===== Animations on scroll (triggered via JS) ===== */
+        .fade-in {
+            opacity: 0;
+            transform: translateY(20px);
+            transition: opacity 0.8s ease, transform 0.8s ease;
+        }
+        .fade-in.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    </style>
+</head>
+<body>
+
+<!-- ===== Navigation ===== -->
+<nav>
+    <div class="nav-inner">
+        <div class="logo">DAME <span>· 利拉德</span></div>
+        <ul>
+            <li><a href="#info">基本信息</a></li>
+            <li><a href="#career">生涯</a></li>
+            <li><a href="#honors">荣誉</a></li>
+            <li><a href="#skills">技术</a></li>
+            <li><a href="#offcourt">场外</a></li>
+        </ul>
+    </div>
+</nav>
+
+<!-- ===== Hero ===== -->
+<section class="hero" id="top">
+    <div class="hero-content">
+        <h1>达米安·利拉德</h1>
+        <p class="subtitle">Damian Lillard · NBA超级巨星 · "Dame Time"缔造者</p>
+        <div class="dame-badge">⏱️ IT'S DAME TIME</div>
+        <div class="scroll-indicator">↓ 向下滚动了解更多</div>
+    </div>
+</section>
+
+<!-- ===== 基本信息 ===== -->
+<section id="info">
+    <h2 class="section-title">基本信息</h2>
+    <div class="info-grid">
+        <div class="info-card">
+            <div class="label">📛 全名</div>
+            <div class="value">达米安·拉蒙特·奥利·利拉德<br><span style="font-size:0.85rem;color:var(--text-muted)">Damian Lamonte Ollie Lillard</span></div>
+        </div>
+        <div class="info-card">
+            <div class="label">🎂 出生日期</div>
+            <div class="value">1990年7月15日</div>
+        </div>
+        <div class="info-card">
+            <div class="label">📍 出生地</div>
+            <div class="value">美国加利福尼亚州奥克兰</div>
+        </div>
+        <div class="info-card">
+            <div class="label">📏 身高 / 体重</div>
+            <div class="value">1.88米（6英尺2英寸） / 88公斤（195磅）</div>
+        </div>
+        <div class="info-card">
+            <div class="label">🏀 场上位置</div>
+            <div class="value">控球后卫（PG）</div>
+        </div>
+        <div class="info-card">
+            <div class="label">🔢 球衣号码</div>
+            <div class="value highlight">0号</div>
+        </div>
+        <div class="info-card">
+            <div class="label">🏙️ 效力球队</div>
+            <div class="value">
+                波特兰开拓者（2012–2023, 2025–至今）<br>
+                <span style="font-size:0.85rem;color:var(--text-muted)">密尔沃基雄鹿（2023–2025）</span>
+            </div>
+        </div>
+        <div class="info-card">
+            <div class="label">🎓 毕业院校</div>
+            <div class="value">韦伯州立大学</div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== 职业生涯 ===== -->
+<section id="career">
+    <h2 class="section-title">职业生涯</h2>
+
+    <div class="career-timeline">
+        <div class="career-item fade-in">
+            <div class="year">2012 — 新秀赛季</div>
+            <h3>首轮第6顺位 · 最佳新秀</h3>
+            <p>2012年NBA选秀大会，利拉德在首轮第6顺位被波特兰开拓者选中。新秀赛季场均贡献19.0分、6.5次助攻，全票当选年度最佳新秀，确立了球队未来核心的地位。</p>
+        </div>
+
+        <div class="career-item fade-in">
+            <div class="year">2012–2023 — 开拓者时代</div>
+            <h3>"一人一城"的传奇</h3>
+            <p>效力开拓者11个赛季，利拉德成长为球队的绝对核心和队史标志性人物。他带领开拓者多次闯入季后赛，创造了无数经典时刻，成为波特兰这座城市的象征。</p>
+        </div>
+
+        <div class="career-item fade-in">
+            <div class="year">2023–2025 — 雄鹿时期</div>
+            <h3>联手字母哥 · NBA杯冠军</h3>
+            <p>2023年9月通过三方交易加盟密尔沃基雄鹿，与扬尼斯·阿德托昆博（字母哥）强强联手。2024年随队夺得NBA杯冠军，并荣膺全明星赛MVP。</p>
+        </div>
+
+        <div class="career-item fade-in">
+            <div class="year">2025 — 重返波特兰</div>
+            <h3>英雄归来</h3>
+            <p>2025年7月，利拉德与开拓者签约，正式重返波特兰。这位开拓者队史最伟大的球员之一，回到了梦开始的地方，继续书写他的传奇故事。</p>
+        </div>
+    </div>
+
+    <!-- Classic Moments -->
+    <h3 style="text-align:center;margin:3rem 0 1.5rem;font-size:1.5rem;color:var(--text-primary);">🔥 经典时刻</h3>
+    <div class="moments-grid">
+        <div class="moment-card fade-in">
+            <div class="icon">🚀</div>
+            <h4>0.9秒绝杀火箭</h4>
+            <p>2014年季后赛首轮G6，最后0.9秒接球命中压哨三分绝杀，率队晋级，从此"看表时刻"传遍联盟。</p>
+        </div>
+        <div class="moment-card fade-in">
+            <div class="icon">🎯</div>
+            <h4>36英尺超远绝杀雷霆</h4>
+            <p>2019年季后赛首轮G5，面对保罗·乔治贴防，在36英尺（约11米）处出手超远三分压哨绝杀，成为NBA季后赛永恒经典。</p>
+        </div>
+        <div class="moment-card fade-in">
+            <div class="icon">💯</div>
+            <h4>单场71分</h4>
+            <p>2023年2月27日对阵火箭，狂砍71分（13记三分），追平当时现役球员单场最高分，NBA历史首位60+且命中10+三分的球员。</p>
+        </div>
+        <div class="moment-card fade-in">
+            <div class="icon">⭐</div>
+            <h4>5次单场60+得分</h4>
+            <p>生涯5次单场得分突破60大关，60+次数位列NBA历史第三，仅次于威尔特·张伯伦和科比·布莱恩特。</p>
+        </div>
+    </div>
+
+    <!-- Quick Stats -->
+    <div class="stats-bar fade-in">
+        <div class="stat-item">
+            <span class="stat-number">25+</span>
+            <span class="stat-label">生涯场均得分</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-number">71</span>
+            <span class="stat-label">单场最高分</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-number">9</span>
+            <span class="stat-label">全明星次数</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-number">7</span>
+            <span class="stat-label">最佳阵容次数</span>
+        </div>
+        <div class="stat-item">
+            <span class="stat-number">75</span>
+            <span class="stat-label">历史75大巨星</span>
+        </div>
+    </div>
+</section>
+
+<!-- ===== 荣誉成就 ===== -->
+<section id="honors">
+    <h2 class="section-title">荣誉成就</h2>
+    <div class="honors-wrapper fade-in">
+        <table class="honors-table">
+            <thead>
+                <tr>
+                    <th>🏆 荣誉类别</th>
+                    <th>具体成就</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="honor-category">最佳新秀</td>
+                    <td>2012-13赛季年度最佳新秀（全票当选）</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">全明星</td>
+                    <td>9次NBA全明星（2014、2015、2018、2019、2020、2021、2023、2024、2025）</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">全明星MVP</td>
+                    <td>2024年全明星赛最有价值球员</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">最佳阵容</td>
+                    <td>1次一阵 · 4次二阵 · 2次三阵</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">75大球星</td>
+                    <td>2021年入选NBA官方历史75大巨星</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">NBA杯冠军</td>
+                    <td>2024年随密尔沃基雄鹿夺冠</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">三分大赛冠军</td>
+                    <td>3次荣获三分大赛冠军</td>
+                </tr>
+                <tr>
+                    <td class="honor-category">奥运会金牌</td>
+                    <td>2020年东京奥运会男子篮球金牌</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<!-- ===== 技术特点 ===== -->
+<section id="skills">
+    <h2 class="section-title">技术特点</h2>
+    <div class="skills-grid">
+        <div class="skill-card fade-in">
+            <div class="skill-icon">🏹</div>
+            <h4>顶级得分手</h4>
+            <p>生涯场均得分25+分，得分能力全面且高效，是联盟最出色的得分手之一。无论是突破上篮、中距离跳投还是三分远射，都能自如得分。</p>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:95%"></div></div>
+        </div>
+        <div class="skill-card fade-in">
+            <div class="skill-icon">🎯</div>
+            <h4>历史级三分射手</h4>
+            <p>擅长持球投三分，射程覆盖半场任何位置。多次在比赛中命中超远三分，三分球已成为他的标志性武器。</p>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:93%"></div></div>
+        </div>
+        <div class="skill-card fade-in">
+            <div class="skill-icon">⏱️</div>
+            <h4>"Dame Time"关键先生</h4>
+            <p>联盟顶级的"大心脏"球员，关键时刻毫不手软。大量绝杀和关键球证明了他就是为关键时刻而生的超级巨星。</p>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:98%"></div></div>
+        </div>
+        <div class="skill-card fade-in">
+            <div class="skill-icon">🌀</div>
+            <h4>娴熟控球技术</h4>
+            <p>拥有丰富的运球节奏变化，变向、背后运球、交叉步等技巧炉火纯青，能够轻松撕裂防守。</p>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:90%"></div></div>
+        </div>
+        <div class="skill-card fade-in">
+            <div class="skill-icon">💪</div>
+            <h4>出色领导力</h4>
+            <p>作为球队领袖深受队友和社区爱戴，以身作则、永不言弃的精神鼓舞着身边的每一个人。</p>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:92%"></div></div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== 场外影响 ===== -->
+<section id="offcourt">
+    <h2 class="section-title">场外影响</h2>
+    <div class="offcourt-grid">
+        <div class="offcourt-card fade-in">
+            <div class="off-icon">👟</div>
+            <h4>Adidas终身代言</h4>
+            <p>利拉德与Adidas签订终身代言合同，拥有个人专属签名鞋"Dame"系列，是少数拥有终身球鞋合同的NBA球员之一。</p>
+        </div>
+        <div class="offcourt-card fade-in">
+            <div class="off-icon">🎓</div>
+            <h4>"Dame奖学金"</h4>
+            <p>创立"Dame奖学金"项目，资助波特兰当地学生完成学业，回馈社区。曾获2019年肯尼迪公民奖，表彰其社会贡献。</p>
+        </div>
+        <div class="offcourt-card fade-in">
+            <div class="off-icon">🎵</div>
+            <h4>音乐事业</h4>
+            <p>以艺名"Don D.O.L.L.A."活跃于音乐界，发布多张专辑和单曲，展现了他在球场之外的多元才华。</p>
+        </div>
+    </div>
+</section>
+
+<!-- ===== Footer ===== -->
+<footer>
+    <div class="footer-content">
+        <p>© 2025 达米安·利拉德 · 致敬传奇</p>
+        <p style="font-size:0.75rem;">数据来源：NBA官方统计、维基百科、百度百科 · 仅供参考</p>
+        <div class="footer-links">
+            <a href="#top">返回顶部</a>
+            <a href="#info">基本信息</a>
+            <a href="#career">职业生涯</a>
+            <a href="#honors">荣誉成就</a>
+            <a href="#skills">技术特点</a>
+        </div>
+    </div>
+</footer>
+
+<!-- ===== Back to Top Button ===== -->
+<button class="back-to-top" id="backToTop" title="返回顶部">↑</button>
+
+<!-- ===== JavaScript ===== -->
+<script>
+    // Back to Top
+    const backToTop = document.getElementById('backToTop');
+    window.addEventListener('scroll', function() {
+        if (window.scrollY > 500) {
+            backToTop.style.display = 'flex';
+        } else {
+            backToTop.style.display = 'none';
+        }
+    });
+    backToTop.addEventListener('click', function() {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    // Scroll Animation (Intersection Observer)
+    const fadeElements = document.querySelectorAll('.fade-in');
+    const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+            if (entry.isIntersecting) {
+                entry.target.classList.add('visible');
+            }
+        });
+    }, { threshold: 0.15 });
+
+    fadeElements.forEach(el => observer.observe(el));
+
+    // Smooth scroll for nav links
+    document.querySelectorAll('nav a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener('click', function(e) {
+            e.preventDefault();
+            const target = document.querySelector(this.getAttribute('href'));
+            if (target) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        });
+    });
+</script>
+
+</body>
+</html>
