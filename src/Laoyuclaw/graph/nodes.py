@@ -80,6 +80,36 @@ _CLIP = 4000
 # Default graph context budget; overridable via state or $LAOYU_CONTEXT_TOKEN_LIMIT.
 DEFAULT_CONTEXT_TOKEN_LIMIT = 400_000
 
+INTENT_ROUTER_PROMPT = """You are the intent router for LaoyuClaw.
+
+Classify the user's latest input into exactly one route:
+- chat: greetings, thanks, identity/help questions, ordinary conceptual Q&A,
+  or conversational messages that do not need workspace access.
+- workflow: any request that needs creating/editing/reading files, running commands,
+  installing packages, searching the web, checking the current project, verifying a
+  result, or producing a concrete deliverable.
+
+When session context is provided, use it only to understand whether the latest
+input is a continuation of prior coding work. A short follow-up like "继续",
+"修一下", or "运行测试" should be workflow if it refers to prior workspace work.
+
+Return only JSON with this shape:
+{"route":"chat"|"workflow","reason":"brief reason","confidence":0.0}
+
+If uncertain, choose workflow.
+"""
+
+CHAT_RESPONDER_PROMPT = """You are LaoyuClaw's lightweight chat node.
+
+Answer the user directly and concisely. Do not claim that you read files,
+searched the web, ran commands, edited files, or inspected the workspace.
+If the user asks for work requiring tools or project context, say that it
+should be handled by the workflow route.
+
+If session context is provided, you may use the recent conversation summary to
+answer conversational follow-ups, but do not invent workspace facts.
+"""
+
 
 # --------------------------------------------------------------------------- #
 # small helpers
@@ -178,6 +208,72 @@ def _parse_json(text: str) -> dict:
         except json.JSONDecodeError:
             return {}
     return {}
+
+
+# --------------------------------------------------------------------------- #
+# stage-6 entry intent routing
+# --------------------------------------------------------------------------- #
+def _intent_human_payload(state: LaoyuGraphState) -> str:
+    return (
+        f"Latest user input:\n{state.get('task', '')}\n\n"
+        f"Session context:\n{state.get('session_context', '') or '(none)'}"
+    )
+
+
+def intent_router_node(state: LaoyuGraphState) -> dict:
+    """Classify the latest user input as lightweight chat or full workflow."""
+    route = "workflow"
+    reason = "defaulted to workflow"
+    confidence = 0.0
+    try:
+        response = _model(state, thinking=False, temperature=0).invoke(
+            [
+                SystemMessage(content=INTENT_ROUTER_PROMPT),
+                HumanMessage(content=_intent_human_payload(state)),
+            ]
+        )
+        parsed = _parse_json(_msg_text(response))
+        raw_route = str(parsed.get("route", "")).strip().lower()
+        raw_confidence = float(parsed.get("confidence", 0.0))
+        raw_reason = str(parsed.get("reason", "")).strip()
+        if raw_route in {"chat", "workflow"}:
+            route = raw_route
+            confidence = max(0.0, min(1.0, raw_confidence))
+            reason = raw_reason or f"classified as {route}"
+    except Exception as exc:  # noqa: BLE001 - router must fail closed to workflow
+        reason = f"router failed; defaulted to workflow: {type(exc).__name__}: {exc}"
+        route = "workflow"
+        confidence = 0.0
+
+    if confidence < 0.55:
+        route = "workflow"
+        if not reason.startswith("low confidence"):
+            reason = f"low confidence ({confidence:.2f}); defaulted to workflow. {reason}"
+
+    return {
+        "intent_route": route,
+        "intent_reason": reason,
+        "intent_confidence": confidence,
+    }
+
+
+def chat_responder_node(state: LaoyuGraphState) -> dict:
+    """Answer lightweight conversational input without tools or workspace access."""
+    text = ""
+    try:
+        response = _model(state, thinking=False).invoke(
+            [
+                SystemMessage(content=CHAT_RESPONDER_PROMPT),
+                HumanMessage(content=_intent_human_payload(state)),
+            ]
+        )
+        text = _msg_text(response).strip()
+    except Exception as exc:  # noqa: BLE001 - keep chat branch deterministic on failure
+        text = (
+            "I could not complete the lightweight chat response. "
+            f"This may need the workflow route. ({type(exc).__name__}: {exc})"
+        )
+    return {"chat_response": text, "final_answer": text}
 
 
 def _normalize_todos(raw: list) -> list[TodoItem]:
@@ -762,6 +858,11 @@ def final_node(state: LaoyuGraphState) -> dict:
 # --------------------------------------------------------------------------- #
 # routing
 # --------------------------------------------------------------------------- #
+def intent_route_fn(state: LaoyuGraphState) -> str:
+    """Entry graph route: chat stays local; workflow returns to the main graph."""
+    return "chat_responder" if state.get("intent_route") == "chat" else "planner"
+
+
 def context_monitor_route(state: LaoyuGraphState) -> str:
     """After monitoring: finish on success, compress if over budget, else continue.
 

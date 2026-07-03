@@ -24,15 +24,37 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from .nodes import (
+    chat_responder_node,
     context_compressor_node,
     context_compressor_route,
     context_monitor_node,
     context_monitor_route,
     final_node,
+    intent_route_fn,
+    intent_router_node,
     planner_node,
     verifier_node,
 )
 from .state import LaoyuGraphState
+
+
+def build_entry_workflow():
+    """Intent-router entry graph: classify the latest input as chat or workflow."""
+    graph = StateGraph(LaoyuGraphState)
+    graph.add_node("intent_router", intent_router_node)
+    graph.add_node("chat_responder", chat_responder_node)
+
+    graph.add_edge(START, "intent_router")
+    graph.add_conditional_edges(
+        "intent_router",
+        intent_route_fn,
+        {
+            "chat_responder": "chat_responder",
+            "planner": END,
+        },
+    )
+    graph.add_edge("chat_responder", END)
+    return graph.compile()
 
 
 def build_workflow():

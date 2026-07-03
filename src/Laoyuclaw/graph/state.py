@@ -94,6 +94,13 @@ class LaoyuGraphState(TypedDict, total=False):
     # Session identity (stamped once at graph entry; surfaced in working memory).
     session_id: str
     session_turn: int
+    session_context: str
+
+    # Stage-6 intent-router entry state.
+    intent_route: str
+    intent_reason: str
+    intent_confidence: float
+    chat_response: str
 
     # Plan (produced/revised by the supervisor).
     plan_summary: str

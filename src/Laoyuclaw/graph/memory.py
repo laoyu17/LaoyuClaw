@@ -124,6 +124,7 @@ def build_layered_memory(state: dict, *, node: str = "graph") -> dict[str, Any]:
         "task": state.get("task", ""),
         "session_id": state.get("session_id", ""),
         "session_turn": state.get("session_turn", state.get("attempts", 0)),
+        "session_context": _short_text(state.get("session_context", ""), 2600),
         "plan_summary": state.get("plan_summary", ""),
         "todos": state.get("todos", []),
         "acceptance_criteria": state.get("acceptance_criteria", []),

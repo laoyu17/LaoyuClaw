@@ -143,9 +143,29 @@ def main(
     resume: Optional[Path] = typer.Option(
         None, "--resume", help="Coarse-resume a prior run from its workspace directory."
     ),
+    tui: bool = typer.Option(False, "--tui", help="Launch the multi-turn Textual TUI."),
 ) -> None:
     """Run a task through the LaoyuClaw workflow (approval + checkpoint + trace)."""
     resuming = resume is not None
+    if tui:
+        if resuming:
+            console.print("[red]--tui does not support --resume; run resume in the Rich CLI.[/red]")
+            raise typer.Exit(code=2)
+        from .tui import LaoyuClawTuiApp
+
+        ws = ensure_workspace(workspace)
+        LaoyuClawTuiApp(
+            workspace=ws,
+            initial_task=task,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            max_attempts=max_attempts,
+            approval_mode=approval_mode,
+            checkpoint_mode=checkpoint_mode,
+            trace_mode=trace_mode,
+        ).run()
+        return
+
     if not resuming and not task:
         console.print("[red]Provide a task, or use --resume <workspace>.[/red]")
         raise typer.Exit(code=2)
