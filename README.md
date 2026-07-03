@@ -6,6 +6,20 @@ The model is given five sandboxed tools (read / write / edit files, grep, bash)
 and loops — think, call a tool, observe — until the task is done. Every file and
 shell operation is confined to the workspace directory.
 
+## Screenshots
+
+<p>
+  <img src="assets/screenshots/cli-help.svg" alt="LaoyuClaw CLI help screenshot" width="860">
+</p>
+
+<p>
+  <img src="assets/screenshots/tui-home.svg" alt="LaoyuClaw Textual TUI screenshot" width="860">
+</p>
+
+<p>
+  <img src="assets/screenshots/lillard-page.png" alt="Generated Damian Lillard webpage screenshot" width="860">
+</p>
+
 ## Install
 
 ```bash
