@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from rich.markup import escape
 from textual.app import App, ComposeResult
 from textual.containers import Container
 from textual.message import Message
@@ -138,7 +139,7 @@ class LaoyuClawTuiApp(App[None]):
             log.write("[yellow]A run is already active; wait for it to finish.[/yellow]")
             return
         self._active = True
-        log.write(f"[bold white]You:[/bold white] {content}")
+        log.write(f"[bold white]You:[/bold white] {escape(content)}")
         thread = threading.Thread(target=self._run_task_thread, args=(content,), daemon=True)
         thread.start()
 
