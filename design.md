@@ -7,12 +7,13 @@
 
 学习/实验一个**能自我校验的 coding agent CLI**：给一个自然语言任务，agent 先规划、再执行、再独立验收，验收不过就带着错误信息回去改计划、重试，直到通过或用尽次数。用途是练习 ReAct + 工具调用 + **LangGraph 多节点编排** + **多 agent（supervisor）编排** + DeepSeek。
 
-演进为四个阶段，代码里多条路径共存：
+演进为五个阶段，代码里多条路径共存：
 
 - **Stage-1（单环 ReAct）**：`core/agent.py:stream_agent_events`。最小的 think→act→observe 单循环，保留作简单一次性模式与底层复用。
 - **Stage-2（plan/act/verify 图）**：LangGraph 编排的 planner→actor→verifier→final，带失败回环。已被 stage-3 取代（actor 节点并入 supervisor 委派），其 prompt 常量保留在 `prompts/stage2.py` 作参考/stage-1 复用。
 - **Stage-3（supervisor 多 agent）**：planner 升级为 **supervisor**，节点内经工具委派两个专家 sub-agent（searchAgent / codeAgent），不再有独立 actor 节点。**当前 CLI 默认走 stage-3**。
 - **Stage-4（上下文管理外壳）**：在 stage-3 循环外包一层 `context_monitor` → `context_compressor`：每次 planner/verifier 跳转先过 monitor 估算 token 足迹（messages + 分层 memory），超限则先压缩再继续。**`build_workflow()` 现默认含此外壳**。
+- **Stage-5（治理/可观测外壳）**：在图入口 `stream_workflow_events` 外包 human approval（风险命令审批）+ checkpoint（断点/恢复）+ trace（链路追踪）三件套，`RuntimeState` 携带其配置。见 §2.5。
 
 ## 2. 架构
 
@@ -23,7 +24,7 @@
 | CLI | `cli/app.py` | typer 入口 + `rich` 实时渲染工作流事件流（📋 Supervisor / 🤝 handoff / 🔧 codeAgent / 🔎 searchAgent·verifier / ✅❌ Verifier / 📝 Final） |
 | Provider | `providers/deepseek_provider.py` | `create_model()` 工厂，返回配置好的 `ChatOpenAI`（DeepSeek 兼容端点，思考模式默认开） |
 | Tools | `tools/registry.py` + `file_tools.py`/`grep_tool.py`/`bash_tool.py` | 工具实现 + `build_tools(state)`（全量）/ `build_read_only_tools(state)`（只读子集：Read+Grep+NotepadRead） |
-| Core | `core/state.py`/`core/paths.py` | `RuntimeState`（携带 workspace）+ 路径 sandbox 校验 |
+| Core | `core/state.py`/`core/paths.py` | `RuntimeState`（携带 workspace + stage-5 的 approval/checkpoint/trace 配置，`create_runtime` 工厂）+ 路径 sandbox 校验 |
 | ReAct 原语 | `core/agent.py:react_steps` | 可复用的 think/act/observe 生成器：invoke→yield 事件→跑工具→回灌 ToolMessage；**就地改** `messages`。supervisor 节点、两个 sub-agent、verifier 节点都建在它上面 |
 
 ### 2.2 Stage-3 图（`graph/`）
@@ -71,6 +72,16 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 - `read_notepad` / `read_history_summary` / `write_history_summary` 均经 `resolve_in_workspace` sandbox；compressor 是 `HISTORY_SUMMARY.md` 的唯一写者。
 - **图拓扑/路由**：`planner→context_monitor→(超限→context_compressor)→verifier`；`verifier→context_monitor` 回环。`context_monitor_route`：passed→final；should_compress→context_compressor；否则→`context_next_node`。`context_compressor_route`→`context_next_node`。
 
+### 2.5 Stage-5 治理与可观测外壳（approval + checkpoint + trace）
+
+在图入口 `core/agent.py:stream_workflow_events` 外包三层横切能力，配置经 `RuntimeState` 透传（`create_runtime` 工厂）。⚠️ 集成点选 `stream_workflow_events`（CLI 实际走的图路径），非 spec 字面的 stage-1 `stream_agent_events`。
+
+- **Human approval**（`core/approval.py`）：`classify_command_risk` 用正则在命令边界（行首 / `&&` / `||` / `;`）匹配风险动词（pip/uv/npm/pnpm/yarn/curl/wget/uvicorn/http.server），`BashTool` 执行前咨询，按 `approval_mode`：`auto` 放行（标记需审批）/ `deny` 拒跑 / `inline` 调 `approval_handler` 等人工决策（CLI 接 `terminal_approval_handler`）。⚠️ **偏离 spec**：BashTool 返回值保持**字符串**（模型契约不变），审批结果经 `approval` **流事件**（`get_stream_writer`，同节点机制）外溢给 trace/checkpoint，而非把 tool 返回改成 dict。
+- **Checkpoint**（`core/checkpoint.py`）：每次节点切换（light）或每关键事件（strict）把快照写到 `<ws>/.laoyuclaw/checkpoints/`：`checkpoint.json`（可恢复状态摘要）+ `RECOVERY.md`（人读 + 恢复命令）+ `workspace_git/`（**独立 git-dir** 快照工作区，不往被建项目里塞 `.git`，排除 `.laoyuclaw/`）；strict 另存 `state.json` + `events.jsonl`。模式 light|strict|off。
+- **Trace**（`core/trace.py`）：`TraceRecorder` 消费同一批事件，写 `<ws>/.laoyuclaw/traces/<trace_id>/`：`events.jsonl` + `trace.json`（node_visits / tool_calls / failed / approval / handoff / compression / checkpoint 计数 + 时长 + timeline head20/tail80）+ `timeline.md`。模式 on|off。
+- **Resume（粗粒度）**：`--resume <ws>` 从 `checkpoint.json` 恢复 task/plan/todos/attempts/history + 盘上 workspace 文件，图从 **planner 重入**带旧计划续跑；非 LangGraph 原生断点（不回中断的具体节点）。
+- **集成契约**：`stream_workflow_events` 用 `stream_mode=["values","updates","custom"]`——values 取全量 state 供快照，updates 触发 checkpoint + 认节点，custom 喂 trace；**仍原样 yield 既有事件流**（不按 spec 包成 `{"type":"custom_event",...}`，否则破坏 CLI），另加 `approval`/`checkpoint_saved`/`resume`/`trace_saved` 事件（CLI 只渲染认得的）。`KeyboardInterrupt` 时存 interrupted checkpoint + 结 trace 再抛。
+
 ## 3. 工具契约（详见各模块 docstring 与 registry 的 pydantic schema）
 
 | 工具 | 参数 | 行为 |
@@ -79,7 +90,7 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 | FileWriteTool | `file_path, content` | 创建/覆写；自动建父目录 |
 | FileEditTool | `file_path, old_text, new_text` | 唯一匹配才替换；0 次或多次匹配均报错 |
 | GrepTool | `pattern, path, glob, head_limit, ignore_case` | 正则递归搜索，返回 `relpath:lineno:line` |
-| BashTool | `command, timeout_seconds` | workspace 内执行 shell，带超时；捕获 stdout+stderr+退出码 |
+| BashTool | `command, timeout_seconds` | workspace 内执行 shell，带超时；捕获 stdout+stderr+退出码。**stage-5：执行前经 `classify_command_risk` 审批**（见 §2.5）|
 | TodoWriteTool | `plan_summary, todos, acceptance_criteria, verification_commands` | supervisor 专用，结构化输出计划（body no-op，从 tool_call 读 args） |
 | TodoUpdateTool | `id, status, note` | codeAgent 标记单个 todo 进度 |
 | WebSearchTool | `query, max_results` | searchAgent 专用，Tavily 联网检索；返回 `{ok, query, answer, results:[{title,url,content,score}]}`；无 `$TAVILY_API_KEY` 时回 `{ok:False, error:"missing TAVILY_API_KEY"}` 优雅降级；**无 workspace 副作用，不注入 RuntimeState** |
@@ -101,11 +112,13 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 - **失败回环 + 修订**：verifier 失败把 `last_error`（含失败命令与 `recommended_next_instruction`）写回 state；supervisor 下轮据此修订并清空 `last_error`。`max_attempts`（CLI `--max-attempts`，默认 3）封顶。
 - **final 确定性优先 + LLM 润色**：先拼确定性报告（状态/计划/todos/验证结果/sources），再 LLM 润色；LLM 挂了回退报告。
 - **循环与渲染解耦**：节点/子 agent 只 `yield`/`writer(...)` 结构化事件，不打印；CLI 消费渲染。
+- **stage-5 集成点与 BashTool 契约（治理外壳核心）**：⚠️ 三处对 spec 的刻意偏离，均在 §2.5 记录并实测：①集成进 `stream_workflow_events`（真图路径）而非 spec 的 stage-1 `stream_agent_events`；②BashTool 保持返回字符串 + 审批走 `approval` 流事件，不改 tool 返回类型（否则牵动 react_steps/verifier 全链）；③checkpoint 用独立 git-dir 快照（不污染被建项目的 `.git`），resume 取粗粒度（改动小、贴合手写文件方案）。approval 正则只在命令边界匹配，`echo pip install` / `pipx` 不误报。
 
 ## 5. 现状（易变 · 最后核验 2026-07-02）
 
 - **Stage-3 已落地并端到端跑通**。新增依赖 `tavily-python`。`pip install -e .` 后 `laoyuclaw "<task>" -w <ws> --max-attempts N`。
 - **Stage-4 分层记忆 + 上下文压缩已落地并端到端跑通**（2026-07-02，本会话 Claude 亲验；详见下方实测证据）。
+- **Stage-5 approval + checkpoint + trace 已落地并端到端跑通**（2026-07-02，本会话 Claude 亲验）。证据：52 条无 API 单测全过（10 memory + 32 approval + 10 checkpoint/trace；approval 用**真副作用**断言——deny 模式下 `wget --help ; touch RAN_MARKER` 真不生成 RAN_MARKER，证明确实拦截而非贴标签；`echo pip install` / `pipx` 不误报）。**真 API 端到端**（hello 任务，approval=auto/checkpoint=light/trace=on）：跑完 `checkpoint.json`（status=finished@final、git 快照 8b1df56、attempts=1）+ `RECOVERY.md` + `traces/*/trace.json`（node_visits={planner, context_monitor×2, verifier, final}、tool_calls=9、checkpoints=7、dur≈22s）+ `timeline.md` 全部生成；**workspace 内无 `.git`**（独立 git-dir 确认非侵入）；`hello.txt` 内容为 hello（含换行）；`CheckpointManager.load` + `_merge_resume` 粗粒度恢复出 task/attempts/todos。
 - **实测证据（2026-07-01，本会话 Claude 亲验）**：
   - 无 API 确定性单测（自造新输入）：①WebSearchTool 无 key 优雅降级；②Notepad append/read 往返（sandbox 内真写 NOTEPAD.md）；③`merge_todo_updates`（合法/非法 status/未知 id/保序）；④**supervisor 顺序+累加器**（stub 模型发 TodoWrite+CallCode，stub code-agent 断言看到的是本轮新 todos 而非旧 state；回传 merged todos/handoff/summary 正确）——全过。
   - 端到端真调用 API（`python -m Laoyuclaw`，任务 FizzBuzz）：supervisor→codeAgent（真建 fizzbuzz.py、真用 NotepadAppend 记录、TodoUpdate 标进度）→verifier（Grep+NotepadRead 只读审查 + 真跑断言命令）。**attempt 1 真失败**（环境无 `python`、命令 127）→ supervisor **真修订**（改用 `python3`）→ attempt 2 通过 → final。独立复验生成文件：`fizzbuzz(16)` 在 15 处为 `FizzBuzz`、n=1/3 泛化正确——**非硬编码**。这同时首次实测了**真实失败→修订**的 API 全链路。
@@ -120,6 +133,8 @@ START → planner(supervisor) → verifier ──(passed | attempts 用尽)─�
 
 - searchAgent 真实联网路径**已实测通过**（见 §5，2026-07-01）。`TAVILY_API_KEY` 在远端 `~/.bashrc` 导出，非登录/非交互 ssh 不载入——跑需 `bash -ic` 或显式 source。
 - ~~分层记忆快照未做~~ **（2026-07-02 完成）**：三层 memory（`graph/memory.py`）+ context_monitor/compressor 已实现并实测（§2.4、§5）。后续可选：真实 400k 上限下压缩少见（图级 messages 小），如需常态压缩需让图累积更多消息或按状态字段体积触发；`HISTORY_SUMMARY.md` 目前每次覆写，可考虑增量/多轮归并。
+- **[stage-5 · 2026-07-02] approval 图内触发未做真 API 演示**：审批拦截已用真副作用单测钉死，但「codeAgent 真跑中触发 pip/curl → inline 人工审批 / deny 阻断」的端到端真调演示尚未做（易 flaky）；可用诱导装包的任务 + `--approval-mode deny` 实测 approval_count 与阻断链路。
+- **[stage-5 · 2026-07-02] resume 为粗粒度**：从 planner 重入而非回中断节点；精确断点续跑需引入 LangGraph 原生 checkpointer。`--resume` 的完整真跑（恢复后再跑一遍图）本会话未烧 API 验证，仅验证了 load+merge 出正确 inputs。
 - pytest 固化上述手测（纯逻辑 + supervisor stub + 图拓扑；API 端到端可选/打标）。
 - 验证命令健壮性 Tier-2/3/4（同 stage-2 遗留）：区分「跑不起来(127/cd/pytest 2,5)」vs「断言失败」；verifier 交叉核对退出码与文件；抬高抽象让 planner 只声明验证意图、harness 编译成带正确 cwd 的命令。
 - 可选：token/用量统计；各 prompt 调优；stage-1 `stream_agent_events` 与 stage-2 prompt 常量是否标注 legacy 或清理。

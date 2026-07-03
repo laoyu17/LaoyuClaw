@@ -1,19 +1,23 @@
-"""Typer CLI entry point. Renders the stage-3 workflow event stream with rich.
+"""Typer CLI entry point. Renders the workflow event stream with rich.
 
 Usage:
-    laoyuclaw "<task>" --workspace <path> --max-attempts 3
+    laoyuclaw "<task>" -w <path> [--approval-mode inline|auto|deny]
+             [--checkpoint-mode light|strict|off] [--trace-mode on|off]
+    laoyuclaw --resume <workspace>       # coarse-resume a prior run
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Optional
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
 
 from ..core.agent import stream_workflow_events
+from ..core.approval import terminal_approval_handler
 from ..core.paths import ensure_workspace
 from ..providers.deepseek_provider import DEFAULT_MODEL
 
@@ -71,6 +75,16 @@ def _render_tool_result(name: str, result: dict) -> None:
         console.print(Panel(output, border_style="bright_black", expand=False))
 
 
+def _render_approval(event: dict) -> None:
+    approved = event.get("approved")
+    icon = "✅" if approved else "⛔"
+    style = "green" if approved else "red"
+    console.print(
+        f"{icon} [bold {style}]approval[/bold {style}] "
+        f"[dim]({event.get('mode')}) {event.get('risk_reason', '')}: {event.get('command', '')[:120]}[/dim]"
+    )
+
+
 def _render_verdict(event: dict) -> None:
     passed = event.get("passed", False)
     icon = "✅" if passed else "❌"
@@ -108,12 +122,9 @@ def _render_verdict(event: dict) -> None:
 
 @app.command()
 def main(
-    task: str = typer.Argument(..., help="The task for the agent to perform."),
+    task: Optional[str] = typer.Argument(None, help="The task for the agent to perform."),
     workspace: Path = typer.Option(
-        Path("./laoyuclaw_workspace"),
-        "--workspace",
-        "-w",
-        help="Workspace directory (auto-created).",
+        Path("./laoyuclaw_workspace"), "--workspace", "-w", help="Workspace directory (auto-created)."
     ),
     model: str = typer.Option(DEFAULT_MODEL, "--model", "-m", help="DeepSeek model id."),
     reasoning_effort: str = typer.Option(
@@ -122,20 +133,46 @@ def main(
     max_attempts: int = typer.Option(
         3, "--max-attempts", help="Max plan/act/verify attempts before giving up."
     ),
+    approval_mode: str = typer.Option(
+        "inline", "--approval-mode", help="Risky-command policy: inline | auto | deny."
+    ),
+    checkpoint_mode: str = typer.Option(
+        "light", "--checkpoint-mode", help="Checkpointing: light | strict | off."
+    ),
+    trace_mode: str = typer.Option("on", "--trace-mode", help="Execution tracing: on | off."),
+    resume: Optional[Path] = typer.Option(
+        None, "--resume", help="Coarse-resume a prior run from its workspace directory."
+    ),
 ) -> None:
-    """Run a task through the LaoyuClaw supervisor→verify workflow inside WORKSPACE."""
-    ws = ensure_workspace(workspace)
-    console.print(f"[green]workspace:[/green] {ws}")
+    """Run a task through the LaoyuClaw workflow (approval + checkpoint + trace)."""
+    resuming = resume is not None
+    if not resuming and not task:
+        console.print("[red]Provide a task, or use --resume <workspace>.[/red]")
+        raise typer.Exit(code=2)
+
+    ws = ensure_workspace(resume if resuming else workspace)
+    console.print(
+        f"[green]workspace:[/green] {ws}  "
+        f"[dim](approval={approval_mode}, checkpoint={checkpoint_mode}, trace={trace_mode}"
+        f"{', RESUME' if resuming else ''})[/dim]"
+    )
+
+    handler = terminal_approval_handler if approval_mode == "inline" else None
 
     final = ""
     passed = False
     try:
         for event in stream_workflow_events(
             task,
-            workspace=ws,
+            workspace=None if resuming else ws,
+            resume_workspace=ws if resuming else None,
             max_attempts=max_attempts,
             model=model,
             reasoning_effort=reasoning_effort,
+            approval_mode=approval_mode,
+            approval_handler=handler,
+            checkpoint_mode=checkpoint_mode,
+            trace_mode=trace_mode,
         ):
             etype = event["type"]
             if etype == "plan":
@@ -146,6 +183,8 @@ def main(
                 _render_tool_call(event.get("node", ""), event["name"], event["args"])
             elif etype == "tool_result":
                 _render_tool_result(event["name"], event["result"])
+            elif etype == "approval":
+                _render_approval(event)
             elif etype == "code_summary":
                 if event.get("content", "").strip():
                     console.print(
@@ -158,10 +197,26 @@ def main(
                     )
             elif etype == "verdict":
                 _render_verdict(event)
+            elif etype == "resume":
+                console.print(
+                    f"↩️  [bold]resumed[/bold] [dim]attempts={event.get('attempts')} "
+                    f"git={event.get('git_commit') or '-'}[/dim]"
+                )
+            elif etype == "checkpoint_saved":
+                console.print(
+                    f"[dim]💾 checkpoint {event.get('status')}@{event.get('node')} "
+                    f"git={event.get('git_commit') or '-'}[/dim]"
+                )
+            elif etype == "trace_saved":
+                console.print(f"[dim]📊 trace: {event.get('path')}[/dim]")
             elif etype == "final_answer":
                 final = event["content"]
                 passed = event.get("passed", False)
-            # "ai_message" / "search_results" events are interim; not printed to reduce noise.
+            # "ai_message" / "search_results" / "context_monitor" / "compression" are interim.
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted — a checkpoint was saved. Resume with:[/yellow]")
+        console.print(f"  laoyuclaw --resume {ws}")
+        raise typer.Exit(code=130)
     except Exception as exc:  # noqa: BLE001 - clean error for the user
         console.print(f"[red]Agent error: {exc}[/red]")
         raise typer.Exit(code=1)
